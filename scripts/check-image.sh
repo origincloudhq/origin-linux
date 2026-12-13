@@ -46,6 +46,20 @@ tail = (t["lastlba"] + 1 - (root["start"] + root["size"])) * sector
 sys.exit(0 if tail >= 16 * 1024 * 1024 else 1)
 ' <<<"$table"
 
+# UEFI firmware reads the ESP only as a valid FAT32: at least 65525 clusters.
+check "the ESP is FAT32 with at least 65525 clusters" python3 -c '
+import struct, sys
+with open(sys.argv[1], "rb") as f:
+    f.seek(int(sys.argv[2]))
+    bs = f.read(512)
+bps, spc, reserved, nfats = struct.unpack_from("<HBHB", bs, 11)
+total = struct.unpack_from("<H", bs, 19)[0] or struct.unpack_from("<I", bs, 32)[0]
+fatsz = struct.unpack_from("<I", bs, 36)[0]
+clusters = (total - reserved - nfats * fatsz) // spc
+print(f"      {clusters} clusters of {bps * spc} bytes")
+sys.exit(0 if bs[82:90] == b"FAT32   " and clusters >= 65525 else 1)
+' "$img" "$(( $(part "['partitions'][1]['start']") * $(part ".get('sectorsize', 512)") ))"
+
 # --- Root file system --------------------------------------------------------
 
 loop=$(losetup --find --show --partscan --read-only "$img")

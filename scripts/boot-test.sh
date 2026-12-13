@@ -84,7 +84,7 @@ boot() {
         -display none -monitor none -serial "file:$log" \
         -drive "if=virtio,format=qcow2,file=$disk" \
         -drive "if=virtio,format=raw,readonly=on,file=$seed" \
-        -netdev "user,id=net0,ipv6=on,hostfwd=tcp:127.0.0.1:$port-:22" \
+        -netdev "user,id=net0,ipv4=on,ipv6=on,hostfwd=tcp:127.0.0.1:$port-:22" \
         -device virtio-net-pci,netdev=net0 \
         -device virtio-serial \
         -chardev "socket,id=qga0,path=$work/$name-qga.sock,server=on,wait=off" \
