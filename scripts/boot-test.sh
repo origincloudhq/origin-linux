@@ -37,6 +37,18 @@ ssh_authorized_keys:
   - $(cat "$work/id.pub")
 EOF
 
+# What the boot test prints from an instance it can't reach over SSH, through
+# the QEMU guest agent: which .network files systemd-networkd sees and
+# applied, the addresses and routes, and networkd's and cloud-init's logs.
+net_diag='set +e
+for f in /run/systemd/network/* /etc/systemd/network/*; do
+    [ -e "$f" ] && { echo "--- $f"; cat "$f"; }
+done
+echo "--- networkctl"; networkctl list --no-pager; networkctl status --all --no-pager
+echo "--- addresses and routes"; ip addr; ip -4 route; ip -6 route
+echo "--- systemd-networkd journal"; journalctl -b --no-pager -u systemd-networkd | tail -n 80
+echo "--- cloud-init network"; grep -i -E "network|render|dhcp" /var/log/cloud-init.log | tail -n 60'
+
 declare -A machine_ids boot_seconds kernels
 failed=0
 
@@ -78,6 +90,9 @@ boot() {
         if [ "$SECONDS" -ge "$deadline" ]; then
             echo "FAIL  $name: no SSH login within ${boot_timeout}s; console log:"
             cat "$log"
+            echo "Network state in the instance, through the guest agent:"
+            "$here/qga-exec.py" "$work/$name-qga.sock" "$net_diag" 60 2>&1 ||
+                echo "(the guest agent did not answer)"
             echo "::endgroup::"
             failed=1
             return
