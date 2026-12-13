@@ -1,0 +1,8 @@
+# Fallback for a boot without cloud-init: DHCP on the Ethernet interfaces.
+# cloud-init's own files (10-cloud-init-*.network) sort first and win for the
+# interfaces it configures.
+[Match]
+Name=en* eth*
+
+[Network]
+DHCP=yes

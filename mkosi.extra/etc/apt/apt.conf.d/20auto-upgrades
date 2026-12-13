@@ -1,0 +1,5 @@
+// Security updates on by default: refresh the package lists and run
+// unattended-upgrades daily. Its default origins (50unattended-upgrades) are
+// Debian's security updates.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";

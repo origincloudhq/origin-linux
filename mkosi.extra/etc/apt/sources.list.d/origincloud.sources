@@ -1,0 +1,8 @@
+# Origin Cloud packages. Configured, but the base image installs nothing
+# from it. Key: Origin Cloud Release <release@origincloud.eu>,
+# FEE6FD74A88C5DB8959F5A1B0BE6AF842E0B034A.
+Types: deb
+URIs: https://packages.origincloud.eu/apt
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/origincloud-archive-keyring.gpg

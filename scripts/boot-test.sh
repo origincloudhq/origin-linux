@@ -1,0 +1,139 @@
+#!/bin/bash
+# Boot test: boot an image twice in QEMU/KVM with a NoCloud seed, once with
+# BIOS and once with UEFI firmware, each on its own 4 GiB copy-on-write disk,
+# and run scripts/guest-checks.sh in each instance over SSH as the default
+# user. The two instances must get different machine-ids. Time from power-on
+# to SSH is measured and reported (and added to $GITHUB_STEP_SUMMARY).
+#
+#   scripts/boot-test.sh IMAGE.qcow2
+#
+# Needs /dev/kvm, qemu-system-x86_64, qemu-img, OVMF, cloud-localds
+# (cloud-image-utils) and an SSH client.
+set -euo pipefail
+
+img=$(realpath "$1")
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+ovmf_code=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
+ovmf_vars=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
+boot_timeout=${BOOT_TIMEOUT:-300}
+
+pids=()
+cleanup() {
+    for pid in "${pids[@]}"; do
+        kill "$pid" 2>/dev/null || true
+    done
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+ssh-keygen -q -t ed25519 -N '' -C boot-test -f "$work/id"
+ssh_opts=(-i "$work/id" -o BatchMode=yes -o ConnectTimeout=5 -o LogLevel=ERROR
+          -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+
+cat >"$work/user-data" <<EOF
+#cloud-config
+ssh_authorized_keys:
+  - $(cat "$work/id.pub")
+EOF
+
+declare -A machine_ids boot_seconds kernels
+failed=0
+
+boot() {
+    local name=$1 firmware=$2 port=$3
+    local disk=$work/$name.qcow2 seed=$work/$name-seed.img log=$work/$name-console.log
+
+    printf 'instance-id: boot-test-%s\nlocal-hostname: boot-test-%s\n' "$name" "$name" >"$work/$name-meta-data"
+    cloud-localds "$seed" "$work/user-data" "$work/$name-meta-data"
+    qemu-img create -q -f qcow2 -F qcow2 -b "$img" "$disk" 4G
+
+    local fw=()
+    if [ "$firmware" = uefi ]; then
+        cp "$ovmf_vars" "$work/$name-vars.fd"
+        fw=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$ovmf_code"
+            -drive "if=pflash,format=raw,unit=1,file=$work/$name-vars.fd")
+    fi
+
+    echo "::group::Boot $name ($firmware)"
+    local start
+    start=$(date +%s.%N)
+    qemu-system-x86_64 \
+        -machine q35,accel=kvm -cpu host -smp 2 -m 2048 \
+        "${fw[@]}" \
+        -display none -monitor none -serial "file:$log" \
+        -drive "if=virtio,format=qcow2,file=$disk" \
+        -drive "if=virtio,format=raw,readonly=on,file=$seed" \
+        -netdev "user,id=net0,ipv6=on,hostfwd=tcp:127.0.0.1:$port-:22" \
+        -device virtio-net-pci,netdev=net0 \
+        -device virtio-serial \
+        -chardev "socket,id=qga0,path=$work/$name-qga.sock,server=on,wait=off" \
+        -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0 \
+        -device virtio-rng-pci &
+    pids+=($!)
+
+    local ssh=(ssh "${ssh_opts[@]}" -p "$port" debian@127.0.0.1)
+    local deadline=$((SECONDS + boot_timeout))
+    until "${ssh[@]}" true 2>/dev/null; do
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "FAIL  $name: no SSH login within ${boot_timeout}s; console log:"
+            cat "$log"
+            echo "::endgroup::"
+            failed=1
+            return
+        fi
+        sleep 1
+    done
+    boot_seconds[$name]=$(awk -v s="$start" -v e="$(date +%s.%N)" 'BEGIN { printf "%.1f", e - s }')
+    echo "ok    $name: SSH login as debian after ${boot_seconds[$name]}s"
+
+    if ssh "${ssh_opts[@]}" -p "$port" root@127.0.0.1 true 2>/dev/null; then
+        echo "FAIL  $name: root can log in over SSH"
+        failed=1
+    else
+        echo "ok    $name: root can't log in over SSH"
+    fi
+
+    local out
+    if out=$("${ssh[@]}" sudo bash -s <"$here/guest-checks.sh"); then
+        echo "$out"
+    else
+        echo "$out"
+        echo "FAIL  $name: checks in the instance failed; console log:"
+        cat "$log"
+        failed=1
+    fi
+    machine_ids[$name]=$(sed -n 's/^machine-id=//p' <<<"$out")
+    kernels[$name]=$(sed -n 's/^kernel=//p' <<<"$out")
+
+    "${ssh[@]}" sudo systemctl poweroff 2>/dev/null || true
+    echo "::endgroup::"
+}
+
+boot bios bios 10022
+boot uefi uefi 10023
+
+if [ -n "${machine_ids[bios]:-}" ] && [ "${machine_ids[bios]:-}" = "${machine_ids[uefi]:-}" ]; then
+    echo "FAIL  both instances have the machine-id ${machine_ids[bios]}"
+    failed=1
+elif [ -n "${machine_ids[bios]:-}" ] && [ -n "${machine_ids[uefi]:-}" ]; then
+    echo "ok    the two instances have different machine-ids"
+fi
+
+summary="### Boot test: $(basename "$img")
+
+| Firmware | Power-on to SSH | Kernel |
+|---|---|---|
+| BIOS | ${boot_seconds[bios]:-failed} s | ${kernels[bios]:-} |
+| UEFI | ${boot_seconds[uefi]:-failed} s | ${kernels[uefi]:-} |
+"
+echo "$summary"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    echo "$summary" >>"$GITHUB_STEP_SUMMARY"
+fi
+
+if [ "$failed" != 0 ]; then
+    echo "Boot test failed" >&2
+    exit 1
+fi
+echo "Boot test passed"

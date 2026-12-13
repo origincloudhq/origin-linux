@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""SPDX SBOM of an image: its installed packages and their versions.
+
+    sbom.py generate --name IMAGE --snapshot SNAPSHOT --epoch EPOCH MANIFEST
+        Write an SPDX 2.3 JSON document to stdout, made from mkosi's JSON
+        manifest. The output depends only on its inputs: the same package set
+        gives the same document.
+    sbom.py packages SBOM
+        Print "name version architecture" per package of an SBOM, sorted;
+        the scheduled workflow compares releases by this list.
+"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import re
+import sys
+import urllib.parse
+
+NAMESPACE = "https://github.com/origincloudhq/origin-linux/spdx"
+
+
+def spdx_id(index: int, name: str) -> str:
+    return f"SPDXRef-Package-{index}-" + re.sub(r"[^A-Za-z0-9.-]", "-", name)
+
+
+def purl(pkg: dict[str, str]) -> str:
+    version = urllib.parse.quote(pkg["version"], safe="")
+    name = urllib.parse.quote(pkg["name"], safe="")
+    return f"pkg:deb/debian/{name}@{version}?arch={pkg['architecture']}&distro=debian-13"
+
+
+def generate(args: argparse.Namespace) -> None:
+    with open(args.manifest) as f:
+        manifest = json.load(f)
+    packages = sorted(
+        (p for p in manifest["packages"] if p["type"] == "deb"),
+        key=lambda p: (p["name"], p["architecture"]),
+    )
+    package_list = "".join(f"{p['name']} {p['version']} {p['architecture']}\n" for p in packages)
+    digest = hashlib.sha256(package_list.encode()).hexdigest()
+    created = datetime.datetime.fromtimestamp(args.epoch, datetime.timezone.utc)
+
+    image_id = "SPDXRef-Image"
+    doc = {
+        "spdxVersion": "SPDX-2.3",
+        "dataLicense": "CC0-1.0",
+        "SPDXID": "SPDXRef-DOCUMENT",
+        "name": args.name,
+        "documentNamespace": f"{NAMESPACE}/{args.name}/{args.snapshot}/{digest}",
+        "creationInfo": {
+            "created": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "creators": ["Tool: origin-linux scripts/sbom.py", "Tool: mkosi"],
+            "comment": f"Debian packages from snapshot.debian.org at {args.snapshot}.",
+        },
+        "documentDescribes": [image_id],
+        "packages": [
+            {
+                "SPDXID": image_id,
+                "name": args.name,
+                "versionInfo": args.snapshot,
+                "primaryPackagePurpose": "OPERATING-SYSTEM",
+                "downloadLocation": "NOASSERTION",
+                "filesAnalyzed": False,
+                "licenseConcluded": "NOASSERTION",
+                "licenseDeclared": "NOASSERTION",
+                "copyrightText": "NOASSERTION",
+            }
+        ],
+        "relationships": [],
+    }
+    for index, pkg in enumerate(packages):
+        pkg_id = spdx_id(index, pkg["name"])
+        doc["packages"].append(
+            {
+                "SPDXID": pkg_id,
+                "name": pkg["name"],
+                "versionInfo": pkg["version"],
+                "supplier": "Organization: Debian",
+                "downloadLocation": "NOASSERTION",
+                "filesAnalyzed": False,
+                "licenseConcluded": "NOASSERTION",
+                "licenseDeclared": "NOASSERTION",
+                "copyrightText": "NOASSERTION",
+                "externalRefs": [
+                    {
+                        "referenceCategory": "PACKAGE-MANAGER",
+                        "referenceType": "purl",
+                        "referenceLocator": purl(pkg),
+                    }
+                ],
+            }
+        )
+        doc["relationships"].append(
+            {"spdxElementId": image_id, "relationshipType": "CONTAINS", "relatedSpdxElement": pkg_id}
+        )
+    json.dump(doc, sys.stdout, indent=2, sort_keys=True)
+    sys.stdout.write("\n")
+
+
+def packages(args: argparse.Namespace) -> None:
+    with open(args.sbom) as f:
+        doc = json.load(f)
+    lines = set()
+    for pkg in doc["packages"]:
+        for ref in pkg.get("externalRefs", []):
+            if ref["referenceType"] == "purl" and ref["referenceLocator"].startswith("pkg:deb/"):
+                arch = urllib.parse.parse_qs(ref["referenceLocator"].split("?", 1)[1])["arch"][0]
+                lines.add(f"{pkg['name']} {pkg['versionInfo']} {arch}")
+    for line in sorted(lines):
+        print(line)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(required=True)
+    gen = sub.add_parser("generate")
+    gen.add_argument("--name", required=True)
+    gen.add_argument("--snapshot", required=True)
+    gen.add_argument("--epoch", type=int, required=True)
+    gen.add_argument("manifest")
+    gen.set_defaults(func=generate)
+    pkgs = sub.add_parser("packages")
+    pkgs.add_argument("sbom")
+    pkgs.set_defaults(func=packages)
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
