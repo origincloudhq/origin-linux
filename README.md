@@ -154,9 +154,12 @@ then `origin-linux-13-20261213.1` for a second release the same day. The
 release workflow builds the image from the tagged commit, checks and
 boot-tests it, and creates the GitHub release with:
 
-- `<tag>.qcow2`, the image;
-- `<tag>.spdx.json`, its SBOM;
+- `<image>-amd64.qcow2`, the image, such as `origin-linux-13-amd64.qcow2`;
+- `<image>-amd64.spdx.json`, its SBOM;
 - `SHA256SUMS` for both.
+
+The asset names carry no date; the tag does. They are the names the publisher
+in origincloudhq/packages reads (its `docs/producers.md`).
 
 The scheduled workflow runs daily: it builds every image against the newest
 snapshot and releases an image when its package list differs from its last

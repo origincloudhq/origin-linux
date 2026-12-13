@@ -34,8 +34,8 @@ for image_dir in "$dir"/*/; do
     read -r last_tag last_date <<<"$last"
     age_days=$((($(date -u +%s) - $(date -u -d "$last_date" +%s)) / 86400))
 
-    gh release download "$last_tag" --pattern "$last_tag.spdx.json" --dir "$work/$last_tag"
-    scripts/sbom.py packages "$work/$last_tag/$last_tag.spdx.json" >"$work/$image.last"
+    gh release download "$last_tag" --pattern "$image-amd64.spdx.json" --dir "$work/$last_tag"
+    scripts/sbom.py packages "$work/$last_tag/$image-amd64.spdx.json" >"$work/$image.last"
     scripts/sbom.py packages "$image_dir/$image.spdx.json" >"$work/$image.new"
 
     if ! diff -u "$work/$image.last" "$work/$image.new" >"$work/$image.diff"; then
