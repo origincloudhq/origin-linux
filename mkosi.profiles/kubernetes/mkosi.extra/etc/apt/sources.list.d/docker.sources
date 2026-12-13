@@ -1,0 +1,10 @@
+# containerd.io (containerd 2.x and runc) from Docker's repository: Debian 13
+# ships containerd 1.7, which Kubernetes 1.36 and later no longer support.
+# Key: Docker Release (CE deb) <docker@docker.com>,
+# 9DC858229FC7DD38854AE2D88D81803C0EBFCD88.
+Types: deb
+URIs: https://download.docker.com/linux/debian
+Suites: trixie
+Components: stable
+Architectures: amd64
+Signed-By: /usr/share/keyrings/docker-archive-keyring.gpg

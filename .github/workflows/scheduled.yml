@@ -1,6 +1,7 @@
-# Daily: build every image against the newest Debian snapshot, and release an
-# image when its package list differs from its last release, or the last
-# release is 30 days old (scripts/scheduled-release.sh).
+# Daily: build every image against the newest pins (the Debian snapshot, and
+# the flavors' package versions: scripts/update-pins.sh), and release an image
+# when its package list differs from its last release, the base image is
+# released, or the last release is 30 days old (scripts/scheduled-release.sh).
 name: scheduled
 
 on:
@@ -16,33 +17,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  snapshot:
+  pins:
     runs-on: ubuntu-24.04
     outputs:
-      snapshot: ${{ steps.latest.outputs.snapshot }}
+      snapshot: ${{ steps.update.outputs.snapshot }}
       images: ${{ steps.list.outputs.images }}
     steps:
       - uses: actions/checkout@v4
-      - id: latest
-        run: echo "snapshot=$(scripts/update-snapshot.sh)" >>"$GITHUB_OUTPUT"
+      - id: update
+        run: |
+          echo "snapshot=$(scripts/update-pins.sh)" >>"$GITHUB_OUTPUT"
+          git diff --binary >"$RUNNER_TEMP/pins.patch"
+          git diff --stat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pins
+          path: ${{ runner.temp }}/pins.patch
+          if-no-files-found: error
       - id: list
         run: echo "images=$(scripts/images.py list)" >>"$GITHUB_OUTPUT"
 
   image:
-    needs: snapshot
+    needs: pins
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.snapshot.outputs.images) }}
+        include: ${{ fromJSON(needs.pins.outputs.images) }}
     uses: ./.github/workflows/image.yml
     with:
       image: ${{ matrix.image }}
       flavor: ${{ matrix.flavor }}
       version: ${{ matrix.version }}
-      snapshot: ${{ needs.snapshot.outputs.snapshot }}
+      pins: true
 
   release:
-    needs: [snapshot, image]
+    needs: [pins, image]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
@@ -53,17 +62,22 @@ jobs:
           ref: ${{ github.sha }}
       - uses: actions/download-artifact@v4
         with:
+          name: pins
+          path: ${{ runner.temp }}/pins
+      - uses: actions/download-artifact@v4
+        with:
           pattern: image-*
           path: artifacts
       - name: Release changed images
         env:
           GH_TOKEN: ${{ github.token }}
-          SNAPSHOT: ${{ needs.snapshot.outputs.snapshot }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --quiet -B main
-          scripts/update-snapshot.sh "$SNAPSHOT"
+          if [ -s "$RUNNER_TEMP/pins/pins.patch" ]; then
+            git apply --binary "$RUNNER_TEMP/pins/pins.patch"
+          fi
           mkdir images
           for a in artifacts/image-*; do
             image=${a#artifacts/image-}

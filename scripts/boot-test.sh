@@ -1,18 +1,24 @@
 #!/bin/bash
 # Boot test: boot an image twice in QEMU/KVM with a NoCloud seed, once with
-# BIOS and once with UEFI firmware, each on its own 4 GiB copy-on-write disk,
+# BIOS and once with UEFI firmware, each on its own 8 GiB copy-on-write disk,
 # and run scripts/guest-checks.sh in each instance over SSH as the default
-# user. The two instances must get different machine-ids. Time from power-on
+# user, then the flavor's mkosi.profiles/<flavor>/guest-checks.sh if it has
+# one. The two instances must get different machine-ids. Time from power-on
 # to SSH is measured and reported (and added to $GITHUB_STEP_SUMMARY).
 #
-#   scripts/boot-test.sh IMAGE.qcow2
+#   scripts/boot-test.sh IMAGE.qcow2 [FLAVOR]
 #
 # Needs /dev/kvm, qemu-system-x86_64, qemu-img, OVMF, cloud-localds
 # (cloud-image-utils) and an SSH client.
 set -euo pipefail
 
 img=$(realpath "$1")
+flavor=${2:-}
 here=$(cd "$(dirname "$0")" && pwd)
+flavor_checks=
+if [ -n "$flavor" ] && [ -f "$here/../mkosi.profiles/$flavor/guest-checks.sh" ]; then
+    flavor_checks=$here/../mkosi.profiles/$flavor/guest-checks.sh
+fi
 work=$(mktemp -d)
 ovmf_code=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
 ovmf_vars=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
@@ -66,7 +72,7 @@ boot() {
 
     printf 'instance-id: boot-test-%s\nlocal-hostname: boot-test-%s\n' "$name" "$name" >"$work/$name-meta-data"
     cloud-localds "$seed" "$work/user-data" "$work/$name-meta-data"
-    qemu-img create -q -f qcow2 -F qcow2 -b "$img" "$disk" 4G
+    qemu-img create -q -f qcow2 -F qcow2 -b "$img" "$disk" 8G
 
     local fw=()
     if [ "$firmware" = uefi ]; then
@@ -79,7 +85,7 @@ boot() {
     local start
     start=$(date +%s.%N)
     qemu-system-x86_64 \
-        -machine q35,accel=kvm -cpu host -smp 2 -m 2048 \
+        -machine q35,accel=kvm -cpu host -smp 2 -m 4096 \
         "${fw[@]}" \
         -display none -monitor none -serial "file:$log" \
         -drive "if=virtio,format=qcow2,file=$disk" \
@@ -128,6 +134,14 @@ boot() {
     fi
     machine_ids[$name]=$(sed -n 's/^machine-id=//p' <<<"$out")
     kernels[$name]=$(sed -n 's/^kernel=//p' <<<"$out")
+
+    if [ -n "$flavor_checks" ]; then
+        echo "Checks of the flavor $flavor:"
+        if ! "${ssh[@]}" sudo bash -s <"$flavor_checks"; then
+            echo "FAIL  $name: checks of the flavor $flavor failed"
+            failed=1
+        fi
+    fi
 
     "${ssh[@]}" sudo systemctl poweroff 2>/dev/null || true
     echo "::endgroup::"

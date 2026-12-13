@@ -1,16 +1,19 @@
 #!/bin/bash
-# Release images the scheduled workflow built against the newest snapshot,
-# when they changed: an image is released when its package list differs from
-# its last release, or its last release is 30 days old (or there is none).
+# Release images the scheduled workflow built against the newest pins, when
+# they changed: an image is released when its package list differs from its
+# last release (a Debian update, or a new patch release of a flavor's
+# packages), or its last release is 30 days old (or there is none). When the
+# base image is released, every flavor image is released with it.
 #
 #   scripts/scheduled-release.sh DIR
 #
 # DIR has one directory per built image (DIR/<image>/<image>.qcow2 and
-# .spdx.json). The working tree holds the snapshot the images were built from
-# (scripts/update-snapshot.sh). If any image is released, that snapshot is
-# committed to main first, and each release tag points at that commit, so a
-# tag always rebuilds the image it released. Needs gh and git with
-# contents: write, run from a checkout of main at $GITHUB_SHA.
+# .spdx.json). The working tree holds the pins the images were built from
+# (scripts/update-pins.sh: the snapshot, the flavors' versions.lock and
+# keyrings). If any image is released, those pins are committed to main
+# first, and each release tag points at that commit, so a tag always rebuilds
+# the image it released. Needs gh and git with contents: write, run from a
+# checkout of main at $GITHUB_SHA.
 set -euo pipefail
 
 dir=$(realpath "$1")
@@ -54,7 +57,16 @@ if [ ${#release[@]} = 0 ]; then
     exit 0
 fi
 
-# Commit the snapshot to main, unless main moved while the images were built:
+base=$(scripts/images.py name)
+if [[ " ${release[*]} " == *" $base "* ]]; then
+    release=()
+    for image_dir in "$dir"/*/; do
+        release+=("$(basename "$image_dir")")
+    done
+    echo "$base is released, and with it every image built on it: ${release[*]}"
+fi
+
+# Commit the pins to main, unless main moved while the images were built:
 # then the commit would not be what was built, and tomorrow's run retries.
 git fetch --quiet origin main
 if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
@@ -62,9 +74,10 @@ if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
     exit 0
 fi
 snapshot=$(sed -n 's/^Snapshot=//p' mkosi.conf.d/10-snapshot.conf)
-if ! git diff --quiet -- mkosi.conf.d/10-snapshot.conf; then
-    git add mkosi.conf.d/10-snapshot.conf
-    git commit --quiet -m "Build from the Debian snapshot $snapshot"
+git add --update -- mkosi.conf.d mkosi.profiles
+if ! git diff --cached --quiet; then
+    git commit --quiet -m "Build from the Debian snapshot $snapshot and the newest pinned packages" \
+        -m "$(git diff --cached --stat)"
     git push --quiet origin HEAD:main
 fi
 

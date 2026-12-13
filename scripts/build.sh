@@ -40,12 +40,15 @@ echo "::group::Install the bootloader"
 scripts/finalize-disk.sh "$raw"
 echo "::endgroup::"
 
-scripts/check-image.sh "$raw"
+scripts/check-image.sh "$raw" "$flavor" "$version"
 
 epoch=$(sed -n 's/^SourceDateEpoch=//p' mkosi.conf.d/10-snapshot.conf)
 snapshot=$(sed -n 's/^Snapshot=//p' mkosi.conf.d/10-snapshot.conf)
-scripts/sbom.py generate --name "$image" --snapshot "$snapshot" --epoch "$epoch" \
-    "$out/$image.manifest" >"$out/$image.spdx.json"
+sbom_args=(--name "$image" --snapshot "$snapshot" --epoch "$epoch")
+if [ -n "$flavor" ] && [ -f "mkosi.profiles/$flavor/sbom-origins" ]; then
+    sbom_args+=(--origins "mkosi.profiles/$flavor/sbom-origins")
+fi
+scripts/sbom.py generate "${sbom_args[@]}" "$out/$image.manifest" >"$out/$image.spdx.json"
 
 qemu-img convert -f raw -O qcow2 -c "$raw" "$out/$image.qcow2"
 

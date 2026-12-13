@@ -1,0 +1,80 @@
+#!/bin/bash
+# Checks of the kubernetes flavor in a booted instance, run as root by
+# scripts/boot-test.sh after scripts/guest-checks.sh: the node as it boots
+# (containerd running, the kubelet enabled but waiting for a join), then
+# `kubeadm init` for the image's own Kubernetes version with no ignored
+# preflight checks, the API server's /readyz, and `kubeadm reset`. Needs
+# egress to registry.k8s.io for the control plane images.
+set -uo pipefail
+
+failed=0
+check() {
+    local desc=$1
+    shift
+    if "$@"; then
+        echo "ok    $desc"
+    else
+        echo "FAIL  $desc"
+        failed=1
+    fi
+}
+
+wait_for() {
+    local seconds=$1
+    shift
+    for _ in $(seq "$seconds"); do
+        "$@" && return 0
+        sleep 1
+    done
+    "$@"
+}
+
+kubernetes=$(kubeadm version -o short)
+echo "      Kubernetes $kubernetes, containerd $(containerd --version | awk '{print $3}')"
+
+# The node before a join.
+check "containerd running" systemctl is-active --quiet containerd
+check "crictl reaches containerd" bash -c 'crictl info >/dev/null'
+check "kubelet enabled" systemctl is-enabled --quiet kubelet
+check "kubelet not running before a join" bash -c '! systemctl is-active --quiet kubelet'
+check "overlay and br_netfilter loaded" bash -c 'lsmod | grep -qw ^overlay && lsmod | grep -qw ^br_netfilter'
+check "net.ipv4.ip_forward = 1" test "$(sysctl -n net.ipv4.ip_forward)" = 1
+check "net.bridge.bridge-nf-call-iptables = 1" test "$(sysctl -n net.bridge.bridge-nf-call-iptables)" = 1
+check "no swap" test -z "$(swapon --noheadings --show)"
+check "no kubeconfig, certificates or kubelet configuration" \
+    test -z "$(find /etc/kubernetes /var/lib/kubelet -type f -print -quit 2>/dev/null)"
+
+# A control plane on this node: the image's kubeadm, every preflight check.
+log=$(mktemp)
+if kubeadm init --kubernetes-version "$kubernetes" >"$log" 2>&1; then
+    echo "ok    kubeadm init $kubernetes (no ignored preflight checks)"
+    grep -E '^\s*\[WARNING' "$log" | sed 's/^/      /'
+    readyz() {
+        [ "$(kubectl --kubeconfig /etc/kubernetes/admin.conf get --raw /readyz 2>/dev/null)" = ok ]
+    }
+    check "API server answers /readyz with ok" wait_for 120 readyz
+    check "kubelet running with --cloud-provider=external" \
+        bash -c 'tr "\0" " " </proc/"$(pidof kubelet)"/cmdline | grep -q -- "--cloud-provider=external"'
+    check "containerd's sandbox image is the one kubeadm pulled" bash -c '
+        want=$(kubeadm config images list --kubernetes-version "$0" 2>/dev/null | grep /pause:)
+        [ -n "$want" ] && grep -q "sandbox = '\''$want'\''" /etc/containerd/config.toml' "$kubernetes"
+else
+    echo "FAIL  kubeadm init $kubernetes"
+    sed 's/^/      /' "$log"
+    journalctl -b --no-pager -u kubelet -u containerd | tail -n 80
+    failed=1
+fi
+
+if kubeadm reset --force >"$log" 2>&1; then
+    echo "ok    kubeadm reset"
+else
+    echo "FAIL  kubeadm reset"
+    sed 's/^/      /' "$log"
+    failed=1
+fi
+check "no kubeconfig after kubeadm reset" test ! -e /etc/kubernetes/admin.conf
+check "kubelet not running after kubeadm reset" \
+    wait_for 30 bash -c '! systemctl is-active --quiet kubelet'
+rm -f "$log"
+
+exit "$failed"

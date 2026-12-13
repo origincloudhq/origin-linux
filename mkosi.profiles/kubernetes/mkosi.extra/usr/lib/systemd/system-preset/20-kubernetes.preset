@@ -1,0 +1,4 @@
+# Units enabled in the kubernetes flavor (before 99-origin-default.preset
+# disables the rest).
+enable containerd.service
+enable kubelet.service

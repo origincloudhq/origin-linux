@@ -1,0 +1,8 @@
+# Packages of this flavor that don't come from Debian, for the SBOM
+# (scripts/sbom.py): <package> <purl namespace> <supplier>
+kubelet kubernetes Kubernetes
+kubeadm kubernetes Kubernetes
+kubectl kubernetes Kubernetes
+cri-tools kubernetes Kubernetes
+kubernetes-cni kubernetes Kubernetes
+containerd.io docker Docker
