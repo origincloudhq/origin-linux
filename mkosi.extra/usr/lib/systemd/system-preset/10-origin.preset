@@ -1,0 +1,31 @@
+# Units enabled in Origin Linux. mkosi applies presets to the whole image and
+# Debian ships no catch-all, so everything not listed here or in
+# 90-systemd.preset is disabled by 99-origin-default.preset.
+enable ssh.service
+disable ssh.socket
+enable origin-ssh-keygen.service
+
+enable cloud-init.target
+enable cloud-init-main.service
+enable cloud-init-local.service
+enable cloud-init-network.service
+enable cloud-config.service
+enable cloud-final.service
+enable cloud-init-hotplugd.socket
+
+enable systemd-networkd.service
+enable systemd-networkd-wait-online.service
+enable systemd-resolved.service
+enable systemd-timesyncd.service
+
+enable unattended-upgrades.service
+enable apt-daily.timer
+enable apt-daily-upgrade.timer
+enable dpkg-db-backup.timer
+enable e2scrub_all.timer
+enable e2scrub_reap.service
+enable fstrim.timer
+enable qemu-guest-agent.service
+
+disable systemd-sysext.service
+disable systemd-confext.service

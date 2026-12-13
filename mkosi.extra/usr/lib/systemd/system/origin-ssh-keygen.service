@@ -1,0 +1,16 @@
+[Unit]
+Description=Generate missing SSH host keys
+Documentation=man:ssh-keygen(1)
+# The image ships no host keys. cloud-init generates them on a normal boot;
+# this covers a boot without cloud-init, where ssh.service would not start.
+After=cloud-init-network.service
+Before=ssh.service
+ConditionPathExists=/usr/bin/ssh-keygen
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+RemainAfterExit=yes
+
+[Install]
+WantedBy=ssh.service

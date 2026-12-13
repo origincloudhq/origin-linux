@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck --severity=warning scripts/*.sh mkosi.finalize.d/*
+      - name: python
+        run: python3 -m py_compile scripts/*.py
+
+  images:
+    runs-on: ubuntu-24.04
+    outputs:
+      images: ${{ steps.list.outputs.images }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: echo "images=$(scripts/images.py list)" >>"$GITHUB_OUTPUT"
+
+  image:
+    needs: images
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.images.outputs.images) }}
+    uses: ./.github/workflows/image.yml
+    with:
+      image: ${{ matrix.image }}
+      flavor: ${{ matrix.flavor }}
+      version: ${{ matrix.version }}

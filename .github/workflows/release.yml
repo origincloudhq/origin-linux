@@ -1,0 +1,52 @@
+# A tag <image>-<YYYYMMDD>[.<n>] releases that image: build it from the tagged
+# commit, check and boot-test it, and create the GitHub release with the
+# qcow2, its SBOM and SHA256SUMS.
+name: release
+
+on:
+  push:
+    tags:
+      - "*-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]"
+      - "*-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].*"
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.tag.outputs.image }}
+      flavor: ${{ steps.tag.outputs.flavor }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/images.py resolve-tag "$TAG" | tee -a "$GITHUB_OUTPUT"
+
+  image:
+    needs: resolve
+    uses: ./.github/workflows/image.yml
+    with:
+      image: ${{ needs.resolve.outputs.image }}
+      flavor: ${{ needs.resolve.outputs.flavor }}
+      version: ${{ needs.resolve.outputs.version }}
+
+  publish:
+    needs: [resolve, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: image-${{ needs.resolve.outputs.image }}
+          path: artifact
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          IMAGE: ${{ needs.resolve.outputs.image }}
+        run: scripts/release.sh "$TAG" "$IMAGE" "artifact/out/$IMAGE"
