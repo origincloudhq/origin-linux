@@ -35,6 +35,7 @@ done
 
 # Partitions, as mkosi.repart/ defines them: 1 BIOS boot, 2 ESP, 3 root.
 mount "${loop}p3" "$mnt"
+mkdir -p "$mnt/boot/efi"
 mount "${loop}p2" "$mnt/boot/efi"
 for d in dev proc sys; do
     mount --rbind "/$d" "$mnt/$d"
