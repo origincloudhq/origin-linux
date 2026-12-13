@@ -46,8 +46,16 @@ for f in /run/systemd/network/* /etc/systemd/network/*; do
 done
 echo "--- networkctl"; networkctl list --no-pager; networkctl status --all --no-pager
 echo "--- addresses and routes"; ip addr; ip -4 route; ip -6 route
+echo "--- kernel"; uname -r; ls /lib/modules; grep -s -E "^CONFIG_(PACKET|INET)=" /boot/config-"$(uname -r)"
+echo "--- packet sockets"; cat /proc/net/packet; lsmod | head -n 40
 echo "--- systemd-networkd journal"; journalctl -b --no-pager -u systemd-networkd | tail -n 80
-echo "--- cloud-init network"; grep -i -E "network|render|dhcp" /var/log/cloud-init.log | tail -n 60'
+echo "--- systemd-networkd debug log, reconfiguring the links"
+systemctl service-log-level systemd-networkd debug
+networkctl reconfigure enp0s2 2>&1 || networkctl reload
+sleep 15
+journalctl -b --no-pager -u systemd-networkd --since "-20s" | grep -v -i "netlink" | tail -n 120
+ip -4 addr
+echo "--- cloud-init network"; grep -i -E "render|dhcp|net config" /var/log/cloud-init.log | tail -n 30'
 
 declare -A machine_ids boot_seconds kernels
 failed=0
