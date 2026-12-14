@@ -2,7 +2,10 @@
 # the flavors' package versions: scripts/update-pins.sh), and release an image
 # when its package list or its keyrings differ from its last release, the base
 # image is released, or the last release is 30 days old
-# (scripts/scheduled-release.sh).
+# (scripts/scheduled-release.sh), then publish each release to
+# packages.origincloud.eu (publish-packages.yml). The tags it pushes don't
+# start the release workflow (a push with GITHUB_TOKEN starts none), so this
+# workflow publishes them itself.
 name: scheduled
 
 on:
@@ -24,7 +27,7 @@ jobs:
       snapshot: ${{ steps.update.outputs.snapshot }}
       images: ${{ steps.list.outputs.images }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: update
         run: |
           # On its own line: a failed update fails the step (bash -e), which
@@ -33,7 +36,7 @@ jobs:
           echo "snapshot=$snapshot" >>"$GITHUB_OUTPUT"
           git diff --binary >"$RUNNER_TEMP/pins.patch"
           git diff --stat
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pins
           path: ${{ runner.temp }}/pins.patch
@@ -62,21 +65,24 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      tags: ${{ steps.released.outputs.tags }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pins
           path: ${{ runner.temp }}/pins
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: image-*
           path: artifacts
       - name: Release changed images
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASED_TAGS: ${{ runner.temp }}/released-tags
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -88,3 +94,29 @@ jobs:
             mv "$a/out/$image" "images/$image"
           done
           scripts/scheduled-release.sh images
+      # Also after a failure: a release the step already created is published.
+      - id: released
+        if: ${{ !cancelled() }}
+        env:
+          RELEASED_TAGS: ${{ runner.temp }}/released-tags
+        run: |
+          touch "$RELEASED_TAGS"
+          echo "tags=$(jq -Rnc '[inputs]' <"$RELEASED_TAGS")" >>"$GITHUB_OUTPUT"
+
+  publish-packages:
+    needs: release
+    if: ${{ !cancelled() && needs.release.outputs.tags != '' && needs.release.outputs.tags != '[]' }}
+    strategy:
+      fail-fast: false
+      # One at a time: the publisher keeps one waiting run, and a third
+      # dispatch while one runs and one waits cancels the waiting one.
+      max-parallel: 1
+      matrix:
+        tag: ${{ fromJSON(needs.release.outputs.tags) }}
+    uses: ./.github/workflows/publish-packages.yml
+    with:
+      tag: ${{ matrix.tag }}
+    # Until a maintainer moves the key into the environment packages-dispatch;
+    # from then on the environment's secret is used.
+    secrets:
+      PACKAGES_DISPATCH_APP_PRIVATE_KEY: ${{ secrets.PACKAGES_DISPATCH_APP_PRIVATE_KEY }}
