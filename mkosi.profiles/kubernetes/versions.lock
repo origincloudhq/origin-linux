@@ -1,0 +1,21 @@
+# The exact package versions the kubernetes images are built with, so that a
+# release tag rebuilds what it released. Written by update-lock.py; the
+# scheduled workflow moves it forward with the Debian snapshot.
+#
+# <minor or *> <package> <version>
+* containerd.io 2.4.3-1~debian.13~trixie
+1.35 kubelet 1.35.12-1.1
+1.35 kubeadm 1.35.12-1.1
+1.35 kubectl 1.35.12-1.1
+1.35 cri-tools 1.35.0-1.1
+1.35 kubernetes-cni 1.8.0-1.1
+1.36 kubelet 1.36.8-1.1
+1.36 kubeadm 1.36.8-1.1
+1.36 kubectl 1.36.8-1.1
+1.36 cri-tools 1.36.0-1.1
+1.36 kubernetes-cni 1.9.1-1.1
+1.37 kubelet 1.37.4-1.1
+1.37 kubeadm 1.37.4-1.1
+1.37 kubectl 1.37.4-1.1
+1.37 cri-tools 1.37.0-1.1
+1.37 kubernetes-cni 1.9.1-1.1

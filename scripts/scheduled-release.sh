@@ -1,16 +1,22 @@
 #!/bin/bash
-# Release images the scheduled workflow built against the newest snapshot,
-# when they changed: an image is released when its package list differs from
-# its last release, or its last release is 30 days old (or there is none).
+# Release images the scheduled workflow built against the newest pins, when
+# they changed: an image is released when its package list differs from its
+# last release (a Debian update, or a new patch release of a flavor's
+# packages), when its repository keyrings (mkosi.extra/usr/share/keyrings/ of
+# its flavor, or of the base) differ from its last release's (a key re-signed
+# with a new expiry date: nodes get it only from a new image), or when its
+# last release is 30 days old (or there is none). When the base image is
+# released, every flavor image is released with it.
 #
 #   scripts/scheduled-release.sh DIR
 #
 # DIR has one directory per built image (DIR/<image>/<image>.qcow2 and
-# .spdx.json). The working tree holds the snapshot the images were built from
-# (scripts/update-snapshot.sh). If any image is released, that snapshot is
-# committed to main first, and each release tag points at that commit, so a
-# tag always rebuilds the image it released. Needs gh and git with
-# contents: write, run from a checkout of main at $GITHUB_SHA.
+# .spdx.json). The working tree holds the pins the images were built from
+# (scripts/update-pins.sh: the snapshot, the flavors' versions.lock and
+# keyrings). If any image is released, those pins are committed to main
+# first, and each release tag points at that commit, so a tag always rebuilds
+# the image it released. Needs gh and git with contents: write, run from a
+# checkout of main at $GITHUB_SHA.
 set -euo pipefail
 
 dir=$(realpath "$1")
@@ -21,9 +27,13 @@ today=$(date -u +%Y%m%d)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+images=$(scripts/images.py list)
+
 release=()
 for image_dir in "$dir"/*/; do
     image=$(basename "$image_dir")
+    flavor=$(jq -r --arg image "$image" '.[] | select(.image == $image) | .flavor' <<<"$images")
+    keyrings=${flavor:+mkosi.profiles/$flavor/}mkosi.extra/usr/share/keyrings
     last=$(gh release list --limit 1000 --json tagName,createdAt \
         --jq "map(select(.tagName | test(\"^${image}-[0-9]{8}(\\\\.[0-9]+)?\$\"))) | sort_by(.createdAt) | last | select(. != null) | \"\(.tagName) \(.createdAt)\"")
     if [ -z "$last" ]; then
@@ -37,10 +47,17 @@ for image_dir in "$dir"/*/; do
     gh release download "$last_tag" --pattern "$image-amd64.spdx.json" --dir "$work/$last_tag"
     scripts/sbom.py packages "$work/$last_tag/$image-amd64.spdx.json" >"$work/$image.last"
     scripts/sbom.py packages "$image_dir/$image.spdx.json" >"$work/$image.new"
+    # The checkout is shallow: fetch the tag's commit to compare against it.
+    git fetch --quiet --depth 1 origin "refs/tags/$last_tag:refs/tags/$last_tag"
+    keyrings_changed=$(git diff --name-only "refs/tags/$last_tag" -- "$keyrings")
 
     if ! diff -u "$work/$image.last" "$work/$image.new" >"$work/$image.diff"; then
         echo "$image: packages changed since $last_tag:"
         grep '^[-+][^-+]' "$work/$image.diff" || true
+        release+=("$image")
+    elif [ -n "$keyrings_changed" ]; then
+        echo "$image: keyrings changed since $last_tag:"
+        sed 's/^/  /' <<<"$keyrings_changed"
         release+=("$image")
     elif [ "$age_days" -ge "$max_age_days" ]; then
         echo "$image: unchanged, but $last_tag is $age_days days old"
@@ -54,7 +71,16 @@ if [ ${#release[@]} = 0 ]; then
     exit 0
 fi
 
-# Commit the snapshot to main, unless main moved while the images were built:
+base=$(scripts/images.py name)
+if [[ " ${release[*]} " == *" $base "* ]]; then
+    release=()
+    for image_dir in "$dir"/*/; do
+        release+=("$(basename "$image_dir")")
+    done
+    echo "$base is released, and with it every image built on it: ${release[*]}"
+fi
+
+# Commit the pins to main, unless main moved while the images were built:
 # then the commit would not be what was built, and tomorrow's run retries.
 git fetch --quiet origin main
 if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
@@ -62,9 +88,10 @@ if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
     exit 0
 fi
 snapshot=$(sed -n 's/^Snapshot=//p' mkosi.conf.d/10-snapshot.conf)
-if ! git diff --quiet -- mkosi.conf.d/10-snapshot.conf; then
-    git add mkosi.conf.d/10-snapshot.conf
-    git commit --quiet -m "Build from the Debian snapshot $snapshot"
+git add --update -- mkosi.conf.d mkosi.profiles
+if ! git diff --cached --quiet; then
+    git commit --quiet -m "Build from the Debian snapshot $snapshot and the newest pinned packages" \
+        -m "$(git diff --cached --stat)"
     git push --quiet origin HEAD:main
 fi
 

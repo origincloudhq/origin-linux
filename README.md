@@ -123,7 +123,7 @@ pin to the newest snapshot, or to the one given.
 ## Flavors
 
 The base is one mkosi configuration. A flavor adds to it and produces its own
-image family; Kubernetes nodes will be the first. A flavor stays thin: an
+image family; `kubernetes` is the first. A flavor stays thin: an
 image holds only what is identical on every machine of that flavor. Anything
 specific to one cluster or service instance arrives at boot (cloud-init or an
 agent). Nothing internal (hostnames, addresses, credentials) is ever in an
@@ -139,17 +139,75 @@ To add a flavor `example`, create the mkosi profile directory
 | `mkosi.sandbox/` | APT sources and keyrings used while building (e.g. `etc/apt/sources.list.d/`), when the flavor installs packages from outside Debian. |
 | `mkosi.postinst.d/`, `mkosi.finalize.d/` | Scripts, e.g. enabling units. They get `$ORIGIN_FLAVOR_VERSION`. |
 | `versions` | Optional. One version per line; each builds its own image. |
+| `check-image.sh` | Optional. Build checks of the flavor, sourced by `scripts/check-image.sh` (root file system at `$r`, version in `$version`). |
+| `guest-checks.sh` | Optional. Checks in the booted instance, run as root by `scripts/boot-test.sh` after the base's. |
+| `update-lock.py` | Optional. Pins the versions of packages from outside Debian (e.g. in `versions.lock`); `scripts/update-pins.sh` runs it with the snapshot update. |
+| `test_*.py` | Optional. Unit tests of the flavor's scripts; CI runs them with `python3 -m unittest`. |
+| `sbom-origins` | Optional. The packages that don't come from Debian, with their supplier, for the SBOM. |
+| `release-notes.sh` | Optional. Lines for the release notes, from the image's package list. |
 
 Units to enable go in a preset in `mkosi.extra/usr/lib/systemd/system-preset/`
 (e.g. `20-example.preset`): the image disables every unit no preset enables.
 
 Image names: a flavor without `versions` builds the image `example`; with
 versions `1.35` and `1.36` it builds `example-1-35` and `example-1-36`. Build
-one with `sudo scripts/build.sh example 1.35`. `scripts/images.py list` shows
-all images; CI and the scheduled workflow build every one of them. The build
-checks apply to flavors too.
+one with `sudo scripts/build.sh example 1.35`, and boot-test it with
+`scripts/boot-test.sh out/example-1-35/example-1-35.qcow2 example`.
+`scripts/images.py list` shows all images; CI and the scheduled workflow build
+every one of them. The build checks apply to flavors too.
 
-There are no flavors yet.
+### `kubernetes`: Kubernetes nodes
+
+One image per Kubernetes minor version, for workers (and control planes) that
+join a cluster with kubeadm: `kubernetes-1-35`, `kubernetes-1-36` and
+`kubernetes-1-37`. Each is Origin Linux 13 (same snapshot, same packages and
+configuration) plus:
+
+- containerd 2.x: `containerd.io` from Docker's repository, because Debian 13
+  ships containerd 1.7 and Kubernetes 1.36 dropped support for containerd 1.x.
+  `SystemdCgroup = true`; its sandbox (pause) image is the one the image's
+  kubeadm uses, written at build time.
+- `kubelet`, `kubeadm`, `kubectl`, `cri-tools` and `kubernetes-cni` of that
+  minor from pkgs.k8s.io; kubelet, kubeadm and kubectl are held. The image keeps
+  the minor's repository (`/etc/apt/sources.list.d/kubernetes.sources`) and
+  Docker's, each with its keyring. The keys are pinned in this repository:
+  pkgs.k8s.io `DE15B14486CD377B9E876E1A234654DA9A296436`, Docker
+  `9DC858229FC7DD38854AE2D88D81803C0EBFCD88`.
+- `overlay` and `br_netfilter` loaded at boot, `net.ipv4.ip_forward=1` and
+  `net.bridge.bridge-nf-call-iptables=1`, no swap.
+- `/etc/default/kubelet` with `KUBELET_EXTRA_ARGS=--cloud-provider=external`:
+  the cloud controller manager in the cluster initializes the node.
+- `containerd` and `kubelet` enabled. The kubelet starts only once kubeadm has
+  written `/var/lib/kubelet/config.yaml` (`kubeadm init` or `join` then starts
+  it); before that it isn't running, instead of restarting every few seconds.
+- Nothing cluster-specific: no token, endpoint, certificate, kubeconfig or
+  container image. CNI plugins, the cloud controller manager and CSI drivers
+  are installed into the cluster, not the image.
+
+The exact versions are pinned in `mkosi.profiles/kubernetes/versions.lock`
+(the newest patch release of each minor, and the newest containerd.io 2.x).
+`mkosi.profiles/kubernetes/update-lock.py` moves them forward, and refreshes the
+keyrings when the publisher re-signs the same key (a new expiry date). Each
+keyring holds only its pinned key: if the publisher's key file holds another
+key, or the key itself changed, the script fails until a person updates it. A
+package the lock doesn't pin fails the build; nothing is installed unpinned.
+
+A refreshed keyring reaches nodes only by reimaging: a node keeps the keyring
+its image was built with, and once that key expires, `apt update` on the node
+fails for that repository. A changed keyring therefore releases the flavor's
+images (see [Releases](#releases)).
+
+The boot test also runs `kubeadm init` for the image's own Kubernetes version,
+with every preflight check (none ignored), waits for the API server's
+`/readyz`, and runs `kubeadm reset`.
+
+**Adding or dropping a minor** is one line in `mkosi.profiles/kubernetes/versions`:
+add the new minor, drop the oldest. Keep the three newest. Then run
+`mkosi.profiles/kubernetes/update-lock.py` (it needs python3, dpkg and gpg) and
+commit `versions.lock` with it, so that the new minor is pinned; CI builds and
+tests it, and the next scheduled run releases it. Check that the pinned
+containerd supports the new minor
+([containerd's Kubernetes support](https://github.com/containerd/containerd/blob/main/RELEASES.md#kubernetes-support)).
 
 ## Releases
 
@@ -165,7 +223,17 @@ boot-tests it, and creates the GitHub release with:
 The asset names carry no date; the tag does. They are the names the publisher
 in origincloudhq/packages reads (its `docs/producers.md`).
 
-The scheduled workflow runs daily: it builds every image against the newest
-snapshot and releases an image when its package list differs from its last
-release, or its last release is 30 days old. It first commits the new snapshot
-to `main` and tags that commit, so a tag always rebuilds what it released.
+The scheduled workflow runs daily: it moves every pin forward
+(`scripts/update-pins.sh`: the newest snapshot, and each flavor's
+`update-lock.py`), builds every image from them, and releases an image when its
+package list differs from its last release (a Debian update, or a new patch
+release of Kubernetes or containerd), when its repository keyrings differ
+from its last release's, when Origin Linux itself is released, or when its last
+release is 30 days old. It first commits the new pins to `main` and tags that
+commit, so a tag always rebuilds what it released. The new pins travel between
+its jobs as a patch, which `scripts/apply-pins.sh` applies only if it changes
+nothing but the snapshot, the flavors' `versions.lock` and their keyrings.
+
+Flavor images are tagged and released the same way: `kubernetes-1-36-20261215`
+releases `kubernetes-1-36-amd64.qcow2`, its SBOM and `SHA256SUMS`, and the
+release notes name the Kubernetes patch version (`v1.36.8`) and containerd.

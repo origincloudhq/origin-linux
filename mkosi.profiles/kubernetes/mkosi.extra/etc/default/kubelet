@@ -1,0 +1,3 @@
+# Read by the kubelet's kubeadm drop-in (10-kubeadm.conf). The cloud
+# controller manager, installed into the cluster, initializes the node.
+KUBELET_EXTRA_ARGS=--cloud-provider=external

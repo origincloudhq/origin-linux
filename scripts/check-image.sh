@@ -3,10 +3,17 @@
 # bugs earlier Debian image builds shipped, or drifts from what the image
 # promises (README.md).
 #
-#   sudo scripts/check-image.sh IMAGE.raw
+#   sudo scripts/check-image.sh IMAGE.raw [FLAVOR [VERSION]]
+#
+# A flavor adds its own checks in mkosi.profiles/<flavor>/check-image.sh,
+# sourced at the end with the root file system at $r and the version in
+# $version.
 set -uo pipefail
 
 img=$(realpath "$1")
+flavor=${2:-}
+version=${3:-}
+profile=$(cd "$(dirname "$0")/.." && pwd)/mkosi.profiles/$flavor
 failed=0
 
 check() {
@@ -143,6 +150,12 @@ check "no documentation besides copyright files" \
 check "no translations" \
     test -z "$(find "$r/usr/share/locale" -mindepth 1 -maxdepth 1 ! -name locale.alias -print -quit 2>/dev/null)"
 check "no generated locales (C.UTF-8 is built in)" test ! -e "$r/usr/lib/locale/locale-archive"
+
+if [ -n "$flavor" ] && [ -f "$profile/check-image.sh" ]; then
+    echo "Checks of the flavor $flavor${version:+ $version}:"
+    # shellcheck source=/dev/null
+    . "$profile/check-image.sh"
+fi
 
 if [ "$failed" != 0 ]; then
     echo "Build checks failed" >&2

@@ -1,0 +1,6 @@
+# The Kubernetes minor versions the kubernetes flavor builds, one image each
+# (kubernetes-1-35, ...): the three newest. Adding or dropping a line adds or
+# drops an image; README.md ("Flavors") says how.
+1.35
+1.36
+1.37

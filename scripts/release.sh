@@ -28,9 +28,18 @@ snapshot=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["pac
 "$here/sbom.py" packages "$assets/$asset.spdx.json" >"$assets/packages"
 kernel=$(awk '$1 ~ /^linux-image-[0-9].*-cloud-amd64$/ { print $1 " " $2 }' "$assets/packages")
 
+# A flavor can add lines of its own (mkosi.profiles/<flavor>/release-notes.sh).
+flavor=$("$here/images.py" resolve-tag "$tag" | sed -n 's/^flavor=//p')
+flavor_notes=
+if [ -n "$flavor" ] && [ -x "$here/../mkosi.profiles/$flavor/release-notes.sh" ]; then
+    flavor_notes=$("$here/../mkosi.profiles/$flavor/release-notes.sh" "$assets/packages")
+fi
+
 cat >"$assets/notes.md" <<EOF
 \`$image\`, built from the Debian snapshot \`$snapshot\` (snapshot.debian.org).
-
+${flavor_notes:+
+$flavor_notes
+}
 - Kernel: \`$kernel\`
 - Packages: $(wc -l <"$assets/packages") (listed with versions in \`$asset.spdx.json\`)
 

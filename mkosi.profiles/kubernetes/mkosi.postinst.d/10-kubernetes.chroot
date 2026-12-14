@@ -1,0 +1,82 @@
+#!/bin/bash
+# Install containerd and the Kubernetes node packages of one minor version
+# ($ORIGIN_FLAVOR_VERSION), in the versions versions.lock pins, and finish
+# their configuration. Runs in the image, after mkosi.extra/ is in place.
+#
+# APT here reads only pkgs.k8s.io and Docker's repository: everything from
+# Debian is already installed from the snapshot (mkosi.conf), and a
+# dependency missing from it fails the build instead of coming from the live
+# Debian mirror.
+set -euo pipefail
+
+minor=${ORIGIN_FLAVOR_VERSION:?build the kubernetes flavor with a version: scripts/build.sh kubernetes 1.36}
+profile=$SRCDIR/mkosi.profiles/kubernetes
+
+if ! [[ $minor =~ ^1\.[0-9]+$ ]]; then
+    echo "not a Kubernetes minor version: $minor" >&2
+    exit 1
+fi
+
+# The minor's repository, also kept in the image: a node can install that
+# minor's patch releases, never another minor.
+cat >/etc/apt/sources.list.d/kubernetes.sources <<EOF
+# Kubernetes $minor from pkgs.k8s.io; kubelet, kubeadm and kubectl are held.
+# Key: isv:kubernetes OBS Project, DE15B14486CD377B9E876E1A234654DA9A296436.
+Types: deb
+URIs: https://pkgs.k8s.io/core:/stable:/v$minor/deb/
+Suites: /
+Signed-By: /usr/share/keyrings/kubernetes-archive-keyring.gpg
+EOF
+
+work=$(mktemp -d /var/tmp/kubernetes.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/sources" "$work/lists/partial"
+cp /etc/apt/sources.list.d/kubernetes.sources /etc/apt/sources.list.d/docker.sources "$work/sources/"
+apt_opts=(
+    -o Dir::Etc::SourceList=/dev/null
+    -o "Dir::Etc::SourceParts=$work/sources"
+    -o "Dir::State::Lists=$work/lists"
+    -o APT::Install-Recommends=false
+    # Keep containerd's configuration from mkosi.extra/.
+    -o Dpkg::Options::=--force-confdef
+    -o Dpkg::Options::=--force-confold
+)
+
+packages=()
+for package in kubelet kubeadm kubectl cri-tools kubernetes-cni containerd.io; do
+    version=$(awk -v minor="$minor" -v package="$package" \
+        '$1 !~ /^#/ && ($1 == minor || $1 == "*") && $2 == package { v = $3 } END { print v }' \
+        "$profile/versions.lock")
+    if [ -z "$version" ]; then
+        # Never the newest instead: a release tag must rebuild what it released.
+        echo "versions.lock pins no $package for Kubernetes $minor;" \
+            "run mkosi.profiles/kubernetes/update-lock.py and commit versions.lock" >&2
+        exit 1
+    fi
+    packages+=("$package=$version")
+done
+
+apt-get "${apt_opts[@]}" update
+DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y "${packages[@]}"
+rm -f /etc/containerd/config.toml.dpkg-dist /etc/containerd/config.toml.dpkg-new
+
+kubernetes=$(kubeadm version -o short)
+if [[ $kubernetes != "v$minor."* ]]; then
+    echo "kubeadm is $kubernetes, not Kubernetes $minor" >&2
+    exit 1
+fi
+# With the same options: apt-mark reads the sources too, and the image's own
+# (debian.sources next to mkosi's build-time trixie.sources, which
+# mkosi.finalize.d/90-clean.sh removes later) would only give warnings.
+apt-mark "${apt_opts[@]}" hold kubelet kubeadm kubectl >/dev/null
+
+# containerd's sandbox (pause) image: the one this kubeadm pulls.
+pause=$(kubeadm config images list --kubernetes-version "$kubernetes" 2>/dev/null |
+    sed -n 's|^registry\.k8s\.io/pause:||p')
+if [ -z "$pause" ]; then
+    echo "kubeadm $kubernetes names no pause image" >&2
+    exit 1
+fi
+sed -i "s|@PAUSE@|$pause|" /etc/containerd/config.toml
+
+echo "Kubernetes $kubernetes, containerd $(dpkg-query -W -f '${Version}' containerd.io), pause $pause"

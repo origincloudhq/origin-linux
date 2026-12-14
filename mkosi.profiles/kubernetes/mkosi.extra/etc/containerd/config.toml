@@ -1,0 +1,12 @@
+# containerd for a kubeadm node (Origin Linux, flavor kubernetes). Settings not
+# named here keep containerd's defaults.
+version = 3
+
+[plugins.'io.containerd.cri.v1.images'.pinned_images]
+  # The pause image of the kubeadm in this image, written at build time
+  # (mkosi.profiles/kubernetes/mkosi.postinst.d/10-kubernetes.chroot).
+  sandbox = 'registry.k8s.io/pause:@PAUSE@'
+
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+  # The kubelet uses the systemd cgroup driver (kubeadm's default).
+  SystemdCgroup = true

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """SPDX SBOM of an image: its installed packages and their versions.
 
-    sbom.py generate --name IMAGE --snapshot SNAPSHOT --epoch EPOCH MANIFEST
+    sbom.py generate --name IMAGE --snapshot SNAPSHOT --epoch EPOCH
+                     [--origins FILE] MANIFEST
         Write an SPDX 2.3 JSON document to stdout, made from mkosi's JSON
         manifest. The output depends only on its inputs: the same package set
-        gives the same document.
+        gives the same document. Packages are Debian's, except those named in
+        the origins file (a flavor's sbom-origins: "<package> <purl
+        namespace> <supplier>" per line).
     sbom.py packages SBOM
         Print "name version architecture" per package of an SBOM, sorted;
         the scheduled workflow compares releases by this list.
@@ -25,15 +28,32 @@ def spdx_id(index: int, name: str) -> str:
     return f"SPDXRef-Package-{index}-" + re.sub(r"[^A-Za-z0-9.-]", "-", name)
 
 
-def purl(pkg: dict[str, str]) -> str:
+DEBIAN = ("debian", "Debian")
+
+
+def purl(pkg: dict[str, str], namespace: str) -> str:
     version = urllib.parse.quote(pkg["version"], safe="")
     name = urllib.parse.quote(pkg["name"], safe="")
-    return f"pkg:deb/debian/{name}@{version}?arch={pkg['architecture']}&distro=debian-13"
+    distro = "&distro=debian-13" if namespace == DEBIAN[0] else ""
+    return f"pkg:deb/{namespace}/{name}@{version}?arch={pkg['architecture']}{distro}"
+
+
+def read_origins(path: str | None) -> dict[str, tuple[str, str]]:
+    origins = {}
+    if path:
+        with open(path) as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if line:
+                    package, namespace, supplier = line.split(None, 2)
+                    origins[package] = (namespace, supplier)
+    return origins
 
 
 def generate(args: argparse.Namespace) -> None:
     with open(args.manifest) as f:
         manifest = json.load(f)
+    origins = read_origins(args.origins)
     packages = sorted(
         (p for p in manifest["packages"] if p["type"] == "deb"),
         key=lambda p: (p["name"], p["architecture"]),
@@ -72,12 +92,13 @@ def generate(args: argparse.Namespace) -> None:
     }
     for index, pkg in enumerate(packages):
         pkg_id = spdx_id(index, pkg["name"])
+        namespace, supplier = origins.get(pkg["name"], DEBIAN)
         doc["packages"].append(
             {
                 "SPDXID": pkg_id,
                 "name": pkg["name"],
                 "versionInfo": pkg["version"],
-                "supplier": "Organization: Debian",
+                "supplier": f"Organization: {supplier}",
                 "downloadLocation": "NOASSERTION",
                 "filesAnalyzed": False,
                 "licenseConcluded": "NOASSERTION",
@@ -87,7 +108,7 @@ def generate(args: argparse.Namespace) -> None:
                     {
                         "referenceCategory": "PACKAGE-MANAGER",
                         "referenceType": "purl",
-                        "referenceLocator": purl(pkg),
+                        "referenceLocator": purl(pkg, namespace),
                     }
                 ],
             }
@@ -119,6 +140,7 @@ def main() -> None:
     gen.add_argument("--name", required=True)
     gen.add_argument("--snapshot", required=True)
     gen.add_argument("--epoch", type=int, required=True)
+    gen.add_argument("--origins")
     gen.add_argument("manifest")
     gen.set_defaults(func=generate)
     pkgs = sub.add_parser("packages")

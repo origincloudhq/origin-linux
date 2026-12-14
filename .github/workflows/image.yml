@@ -15,10 +15,12 @@ on:
       version:
         type: string
         default: ""
-      snapshot:
-        description: Build from this snapshot.debian.org timestamp instead of the pinned one.
-        type: string
-        default: ""
+      pins:
+        description: >-
+          Build from the pins in the artifact "pins" of this run (a patch from
+          scripts/update-pins.sh) instead of the committed ones.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -52,11 +54,16 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Use another snapshot
-        if: inputs.snapshot != ''
-        env:
-          SNAPSHOT: ${{ inputs.snapshot }}
-        run: scripts/update-snapshot.sh "$SNAPSHOT"
+      - name: Download the newest pins
+        if: inputs.pins
+        uses: actions/download-artifact@v4
+        with:
+          name: pins
+          path: ${{ runner.temp }}/pins
+
+      - name: Use the newest pins
+        if: inputs.pins
+        run: scripts/apply-pins.sh "$RUNNER_TEMP/pins/pins.patch"
 
       - name: Build
         env:
@@ -67,7 +74,8 @@ jobs:
       - name: Boot test
         env:
           IMAGE: ${{ inputs.image }}
-        run: scripts/boot-test.sh "out/$IMAGE/$IMAGE.qcow2"
+          FLAVOR: ${{ inputs.flavor }}
+        run: scripts/boot-test.sh "out/$IMAGE/$IMAGE.qcow2" "$FLAVOR"
 
       - uses: actions/upload-artifact@v4
         with:
