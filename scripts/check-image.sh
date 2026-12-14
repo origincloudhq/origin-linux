@@ -90,6 +90,8 @@ check "no SSH host keys" \
     test -z "$(find "$r/etc/ssh" -maxdepth 1 -name 'ssh_host_*' -print -quit)"
 check "/etc/hostname is localhost" \
     test "$(cat "$r/etc/hostname")" = localhost
+check "the hostname resolves through nss-myhostname, after files" \
+    grep -qs -E '^hosts:\s+files\s+myhostname(\s|$)' "$r/etc/nsswitch.conf"
 check "root is locked" \
     awk -F: '$1 == "root" { exit ($2 ~ /^!/) ? 0 : 1 }' "$r/etc/shadow"
 check "no account has an empty password" \

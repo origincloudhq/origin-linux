@@ -33,6 +33,7 @@ man pages or translations.
 | `unattended-upgrades` | Security updates, on by default. |
 | `apt`, `ca-certificates`, `debian-archive-keyring` | Package management over HTTPS. |
 | `sudo` | For the default user. |
+| `libnss-myhostname` | The instance resolves its own hostname, as on Debian's `genericcloud` image: `/etc/hosts` has only `localhost`, and cloud-init doesn't manage it. Without it, `sudo` warns that it can't resolve the host. |
 | `qemu-guest-agent` | Lets the platform talk to the instance (freeze file systems for snapshots, shut down cleanly). |
 | `grub-cloud-amd64` | GRUB for BIOS and UEFI (with shim), installed the way Debian's cloud images install it. |
 | `initramfs-tools`, `zstd` | The initramfs. |
@@ -57,7 +58,9 @@ pages, and no locale besides `C.UTF-8` (built into the C library).
   cloud-init or, without cloud-init, by `origin-ssh-keygen.service`.
 - No password for any account; root is locked.
 - An empty `/etc/machine-id`, so each instance gets its own at first boot;
-  `/etc/hostname` is `localhost` until cloud-init sets it.
+  `/etc/hostname` is `localhost` until cloud-init sets it. The hostname
+  resolves to the instance's own addresses through `nss-myhostname`
+  (`hosts: files myhostname ...` in `/etc/nsswitch.conf`).
 - journald keeps at most 256 MiB on disk.
 - APT sources: Debian `trixie`, `trixie-updates` and `trixie-security`, and
   Origin Cloud's repository `https://packages.origincloud.eu/apt` with its
@@ -92,7 +95,8 @@ times and the partition table repeatable.
 UEFI firmware, each from a NoCloud seed with a fresh SSH key, and checks in
 each instance (`scripts/guest-checks.sh`): SSH login as `debian`, cloud-init
 done, `systemctl is-system-running` = `running`, the root file system grown to
-the disk, a fresh machine-id (different in the two instances), a default
+the disk, a fresh machine-id (different in the two instances), the hostname resolving
+and `sudo` without warnings, a default
 route, a DNS lookup, IPv6 if the network offers it, NTP synchronized, the SSH
 hardening, and the guest agent. It reports the time from power-on to SSH.
 

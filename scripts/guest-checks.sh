@@ -53,6 +53,9 @@ machine_id=$(cat /etc/machine-id)
 check "machine-id set at first boot" grep -qxE '[0-9a-f]{32}' /etc/machine-id
 check "SSH host keys generated at first boot" test -s /etc/ssh/ssh_host_ed25519_key.pub
 check "hostname set by cloud-init" test "$(hostname)" != localhost
+check "the instance resolves its own hostname" getent hosts "$(hostname)"
+sudo_err=$(runuser -u debian -- sudo -n true 2>&1 >/dev/null)
+check "sudo prints nothing on stderr${sudo_err:+ (was: $sudo_err)}" test -z "$sudo_err"
 
 # Network.
 check "IPv4 default route" wait_for 30 bash -c '[ -n "$(ip -4 route show default)" ]'
