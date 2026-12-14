@@ -49,13 +49,37 @@ done
 check "kubelet waits for kubeadm's configuration" \
     grep -qsx 'ConditionPathExists=/var/lib/kubelet/config.yaml' "$r"/usr/lib/systemd/system/kubelet.service.d/*.conf
 
-# Nothing cluster-specific.
-check "no files in /etc/kubernetes (kubeconfig, certificates, manifests)" \
-    test -z "$(find "$r/etc/kubernetes" -type f -print -quit 2>/dev/null)"
-check "no kubelet configuration, certificates or state" \
-    test -z "$(find "$r/var/lib/kubelet" -mindepth 1 -print -quit 2>/dev/null)"
-check "no etcd data" test -z "$(find "$r/var/lib/etcd" -mindepth 1 -print -quit 2>/dev/null)"
-check "no container images or state" \
-    test -z "$(find "$r/var/lib/containerd" -mindepth 1 -print -quit 2>/dev/null)"
+# Nothing cluster-specific. The kubelet package ships two empty marker files,
+# /etc/kubernetes/manifests/.kubelet-keep and /var/lib/kubelet/.kubelet-keep,
+# so that dpkg keeps those directories; they are allowed while they are empty
+# and owned by kubelet. Any other file there (a kubeconfig, a certificate, a
+# static pod manifest, kubelet, etcd or containerd state) fails the build, and
+# the check prints it.
+package_markers=(
+    /etc/kubernetes/manifests/.kubelet-keep:kubelet
+    /var/lib/kubelet/.kubelet-keep:kubelet
+)
+no_cluster_state() {
+    local found=0 path rel marker allowed
+    while IFS= read -r -d '' path; do
+        rel=${path#"$r"}
+        allowed=0
+        for marker in "${package_markers[@]}"; do
+            if [ "$rel" = "${marker%%:*}" ] && [ ! -s "$path" ] &&
+                dpkg-query --admindir="$r/var/lib/dpkg" -S "$rel" 2>/dev/null | grep -q "^${marker#*:}: "; then
+                allowed=1
+            fi
+        done
+        if [ "$allowed" = 0 ]; then
+            echo "      found: $rel"
+            found=1
+        fi
+    done < <(find "${@/#/$r}" ! -type d -print0 2>/dev/null)
+    return "$found"
+}
+check "no kubeconfig, certificates, manifests or kubelet state (only kubelet's empty markers)" \
+    no_cluster_state /etc/kubernetes /var/lib/kubelet
+check "no etcd data" no_cluster_state /var/lib/etcd
+check "no container images or state" no_cluster_state /var/lib/containerd
 check "no kubeconfig for any user" \
     test -z "$(find "$r/root" "$r/home" "$r/etc/skel" -path '*/.kube/*' -print -quit 2>/dev/null)"

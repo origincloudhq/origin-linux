@@ -64,7 +64,10 @@ if [[ $kubernetes != "v$minor."* ]]; then
     echo "kubeadm is $kubernetes, not Kubernetes $minor" >&2
     exit 1
 fi
-apt-mark hold kubelet kubeadm kubectl >/dev/null
+# With the same options: apt-mark reads the sources too, and the image's own
+# (debian.sources next to mkosi's build-time trixie.sources, which
+# mkosi.finalize.d/90-clean.sh removes later) would only give warnings.
+apt-mark "${apt_opts[@]}" hold kubelet kubeadm kubectl >/dev/null
 
 # containerd's sandbox (pause) image: the one this kubeadm pulls.
 pause=$(kubeadm config images list --kubernetes-version "$kubernetes" 2>/dev/null |

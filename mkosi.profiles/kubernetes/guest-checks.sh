@@ -41,8 +41,11 @@ check "overlay and br_netfilter loaded" bash -c 'lsmod | grep -qw ^overlay && ls
 check "net.ipv4.ip_forward = 1" test "$(sysctl -n net.ipv4.ip_forward)" = 1
 check "net.bridge.bridge-nf-call-iptables = 1" test "$(sysctl -n net.bridge.bridge-nf-call-iptables)" = 1
 check "no swap" test -z "$(swapon --noheadings --show)"
-check "no kubeconfig, certificates or kubelet configuration" \
-    test -z "$(find /etc/kubernetes /var/lib/kubelet -type f -print -quit 2>/dev/null)"
+# The kubelet package's empty .kubelet-keep markers are the only files allowed
+# there before a join (see check-image.sh); anything else is printed.
+check "no kubeconfig, certificates or kubelet configuration" bash -c '
+    files=$(find /etc/kubernetes /var/lib/kubelet ! -type d ! \( -name .kubelet-keep -empty \) 2>/dev/null)
+    [ -z "$files" ] || { sed "s/^/      found: /" <<<"$files"; exit 1; }'
 
 # A control plane on this node: the image's kubeadm, every preflight check.
 log=$(mktemp)
