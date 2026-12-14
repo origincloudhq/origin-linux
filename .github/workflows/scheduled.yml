@@ -116,5 +116,7 @@ jobs:
     uses: ./.github/workflows/publish-packages.yml
     with:
       tag: ${{ matrix.tag }}
+    # Until a maintainer moves the key into the environment packages-dispatch;
+    # from then on the environment's secret is used.
     secrets:
       PACKAGES_DISPATCH_APP_PRIVATE_KEY: ${{ secrets.PACKAGES_DISPATCH_APP_PRIVATE_KEY }}

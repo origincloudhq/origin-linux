@@ -1,7 +1,8 @@
-# A tag <image>-<YYYYMMDD>[.<n>] releases that image: build it from the tagged
-# commit, check and boot-test it, and create the GitHub release with the
-# qcow2, its SBOM and SHA256SUMS, then publish it to packages.origincloud.eu
-# (publish-packages.yml).
+# A tag <image>-<YYYYMMDD>[.<n>] on a commit on main releases that image: build
+# it from the tagged commit, check and boot-test it, and create the GitHub
+# release with the qcow2, its SBOM and SHA256SUMS, then publish it to
+# packages.origincloud.eu (publish-packages.yml). A tag on any other commit
+# fails before anything is built.
 name: release
 
 on:
@@ -22,6 +23,10 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check that the tagged commit is on main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/check-tag-on-main.sh "$TAG"
       - id: tag
         env:
           TAG: ${{ github.ref_name }}
@@ -57,5 +62,7 @@ jobs:
     uses: ./.github/workflows/publish-packages.yml
     with:
       tag: ${{ github.ref_name }}
+    # Until a maintainer moves the key into the environment packages-dispatch;
+    # from then on the environment's secret is used.
     secrets:
       PACKAGES_DISPATCH_APP_PRIVATE_KEY: ${{ secrets.PACKAGES_DISPATCH_APP_PRIVATE_KEY }}

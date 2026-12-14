@@ -1,7 +1,9 @@
 # Publish a released image to packages.origincloud.eu: start the publisher for
 # this repository's release TAG and wait for it, so the calling workflow fails
 # when the publish fails. The release must be published (not a draft) with its
-# assets attached. Called by the release and the scheduled workflows.
+# assets attached, and its tag must point at a commit on main. Called by the
+# release and the scheduled workflows; run it by hand from main to publish a
+# release whose run didn't, such as a scheduled run cancelled after tagging.
 name: publish-packages
 
 on:
@@ -12,7 +14,15 @@ on:
         type: string
         required: true
     secrets:
+      # Not required: once the key is in the environment packages-dispatch,
+      # the environment's secret is used and the caller passes none.
       PACKAGES_DISPATCH_APP_PRIVATE_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag, <image>-<YYYYMMDD>[.<n>].
+        type: string
         required: true
 
 permissions:
@@ -22,9 +32,34 @@ jobs:
   publish-packages:
     name: ${{ inputs.tag }}
     runs-on: ubuntu-24.04
+    # Holds the dispatch App's variable and key; its deployment policy allows
+    # only main and protected tags.
+    environment: packages-dispatch
     # The publisher waits up to 90 minutes for its run.
     timeout-minutes: 100
     steps:
+      - name: Check the tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ $TAG =~ ^[a-z0-9-]+-[0-9]{8}(\.[0-9]+)?$ ]]; then
+            echo "not a release tag: $TAG" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "run this workflow from main, not $GITHUB_REF" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Check that the tagged commit is on main
+        env:
+          TAG: ${{ inputs.tag }}
+        run: scripts/check-tag-on-main.sh "$TAG"
+
       - name: Token for the publisher
         id: token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
@@ -33,6 +68,8 @@ jobs:
           private-key: ${{ secrets.PACKAGES_DISPATCH_APP_PRIVATE_KEY }}
           owner: origincloudhq
           repositories: packages
+          permission-actions: write
+          permission-contents: read
 
       - name: Checkout the publisher
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -40,6 +77,7 @@ jobs:
           repository: origincloudhq/packages
           token: ${{ steps.token.outputs.token }}
           path: origincloud-packages
+          persist-credentials: false
 
       - name: Publish to packages.origincloud.eu
         env:

@@ -238,6 +238,9 @@ Flavor images are tagged and released the same way: `kubernetes-1-36-20261215`
 releases `kubernetes-1-36-amd64.qcow2`, its SBOM and `SHA256SUMS`, and the
 release notes name the Kubernetes patch version (`v1.36.8`) and containerd.
 
+Only a commit on `main` is released: the release workflow fails for a tag on
+any other commit, before it builds anything.
+
 Every release, tagged by hand or by the scheduled workflow, then ends up at
 `https://packages.origincloud.eu/images/<image>/release-<YYYYMMDD>[.<n>]/`:
 the job `publish-packages` (`.github/workflows/publish-packages.yml`) starts
@@ -245,7 +248,16 @@ the publisher and waits for it, and fails the workflow when the publish
 fails. Rerunning that job publishes again; what was already published with the
 same bytes is skipped. Origin imports the image from there.
 
-The job authenticates as the packages dispatch GitHub App, with the repository
-variable `PACKAGES_DISPATCH_APP_ID` and the secret
-`PACKAGES_DISPATCH_APP_PRIVATE_KEY`. A maintainer sets both; without them the
-release is created but not published.
+To publish a release by hand, for example one whose scheduled run was
+cancelled after it tagged the release but before it published it, run the
+`publish-packages` workflow from `main` with the release's tag
+(`gh workflow run publish-packages.yml --ref main -f tag=<tag>`). The release
+must exist and be published.
+
+The job runs in the environment `packages-dispatch` and authenticates as the
+packages dispatch GitHub App, with the environment's variable
+`PACKAGES_DISPATCH_APP_ID` and its secret `PACKAGES_DISPATCH_APP_PRIVATE_KEY`.
+The environment's deployment policy allows only `main` and protected tags, so
+a workflow on another branch can't read the key. A maintainer creates the
+environment and sets both; without them the release is created but not
+published.
