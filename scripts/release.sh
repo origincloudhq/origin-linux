@@ -1,8 +1,8 @@
 #!/bin/bash
 # Create the GitHub release for a tag from a built image: the qcow2, its SBOM
 # and SHA256SUMS listing both. The assets are named <image>-amd64.qcow2 and
-# <image>-amd64.spdx.json, the names the publisher in origincloudhq/packages
-# reads (its docs/producers.md); the tag carries the date.
+# <image>-amd64.spdx.json, the names the packages.origincloud.eu publisher
+# reads; the tag carries the date.
 #
 #   scripts/release.sh TAG IMAGE DIR
 #

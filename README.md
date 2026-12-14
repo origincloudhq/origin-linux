@@ -220,8 +220,8 @@ boot-tests it, and creates the GitHub release with:
 - `<image>-amd64.spdx.json`, its SBOM;
 - `SHA256SUMS` for both.
 
-The asset names carry no date; the tag does. They are the names the publisher
-in origincloudhq/packages reads (its `docs/producers.md`).
+The asset names carry no date; the tag does. They are the names the
+packages.origincloud.eu publisher reads.
 
 The scheduled workflow runs daily: it moves every pin forward
 (`scripts/update-pins.sh`: the newest snapshot, and each flavor's
@@ -237,3 +237,15 @@ nothing but the snapshot, the flavors' `versions.lock` and their keyrings.
 Flavor images are tagged and released the same way: `kubernetes-1-36-20261215`
 releases `kubernetes-1-36-amd64.qcow2`, its SBOM and `SHA256SUMS`, and the
 release notes name the Kubernetes patch version (`v1.36.8`) and containerd.
+
+Every release, tagged by hand or by the scheduled workflow, then ends up at
+`https://packages.origincloud.eu/images/<image>/release-<YYYYMMDD>[.<n>]/`:
+the job `publish-packages` (`.github/workflows/publish-packages.yml`) starts
+the publisher and waits for it, and fails the workflow when the publish
+fails. Rerunning that job publishes again; what was already published with the
+same bytes is skipped. Origin imports the image from there.
+
+The job authenticates as the packages dispatch GitHub App, with the repository
+variable `PACKAGES_DISPATCH_APP_ID` and the secret
+`PACKAGES_DISPATCH_APP_PRIVATE_KEY`. A maintainer sets both; without them the
+release is created but not published.

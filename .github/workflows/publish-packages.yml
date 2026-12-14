@@ -1,0 +1,48 @@
+# Publish a released image to packages.origincloud.eu: start the publisher for
+# this repository's release TAG and wait for it, so the calling workflow fails
+# when the publish fails. The release must be published (not a draft) with its
+# assets attached. Called by the release and the scheduled workflows.
+name: publish-packages
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag, <image>-<YYYYMMDD>[.<n>].
+        type: string
+        required: true
+    secrets:
+      PACKAGES_DISPATCH_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish-packages:
+    name: ${{ inputs.tag }}
+    runs-on: ubuntu-24.04
+    # The publisher waits up to 90 minutes for its run.
+    timeout-minutes: 100
+    steps:
+      - name: Token for the publisher
+        id: token
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
+        with:
+          app-id: ${{ vars.PACKAGES_DISPATCH_APP_ID }}
+          private-key: ${{ secrets.PACKAGES_DISPATCH_APP_PRIVATE_KEY }}
+          owner: origincloudhq
+          repositories: packages
+
+      - name: Checkout the publisher
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: origincloudhq/packages
+          token: ${{ steps.token.outputs.token }}
+          path: origincloud-packages
+
+      - name: Publish to packages.origincloud.eu
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          TAG: ${{ inputs.tag }}
+        run: ./origincloud-packages/scripts/dispatch.sh "${GITHUB_REPOSITORY}" "${TAG}"

@@ -17,6 +17,9 @@
 # first, and each release tag points at that commit, so a tag always rebuilds
 # the image it released. Needs gh and git with contents: write, run from a
 # checkout of main at $GITHUB_SHA.
+#
+# If RELEASED_TAGS names a file, each tag released is appended to it, one per
+# line, as soon as its release exists, for the workflow to publish.
 set -euo pipefail
 
 dir=$(realpath "$1")
@@ -105,5 +108,8 @@ for image in "${release[@]}"; do
     git tag "$tag"
     git push --quiet origin "refs/tags/$tag"
     scripts/release.sh "$tag" "$image" "$dir/$image"
+    if [ -n "${RELEASED_TAGS:-}" ]; then
+        echo "$tag" >>"$RELEASED_TAGS"
+    fi
     echo "Released $tag"
 done
