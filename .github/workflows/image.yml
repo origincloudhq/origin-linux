@@ -63,10 +63,7 @@ jobs:
 
       - name: Use the newest pins
         if: inputs.pins
-        run: |
-          if [ -s "$RUNNER_TEMP/pins/pins.patch" ]; then
-            git apply --binary "$RUNNER_TEMP/pins/pins.patch"
-          fi
+        run: scripts/apply-pins.sh "$RUNNER_TEMP/pins/pins.patch"
 
       - name: Build
         env:

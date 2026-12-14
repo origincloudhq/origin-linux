@@ -7,8 +7,9 @@ For every minor in `versions`: the newest kubelet, kubeadm, kubectl,
 cri-tools and kubernetes-cni in that minor's pkgs.k8s.io repository; for all
 of them: the newest containerd.io 2.x in Docker's repository. Also refreshes
 the two repository keyrings in mkosi.extra/ when the publisher re-signed the
-same key (a new expiry date), and fails if the key itself changed: a new key
-is a decision for a person, not for the scheduled workflow.
+same key (a new expiry date): each keyring holds only the pinned key, and the
+script fails if the publisher's key file holds any other key: a new key is a
+decision for a person, not for the scheduled workflow.
 
 Run by scripts/update-pins.sh. Needs python3, dpkg and gpg.
 """
@@ -60,8 +61,12 @@ def stanzas(index: str) -> list[dict[str, str]]:
 def compare(a: str, b: str) -> int:
     if a == b:
         return 0
-    lt = subprocess.run(["dpkg", "--compare-versions", a, "lt", b], check=False).returncode == 0
-    return -1 if lt else 1
+    # 0: a < b, 1: not; anything else is dpkg's error, such as an invalid
+    # version, which must not win.
+    code = subprocess.run(["dpkg", "--compare-versions", a, "lt", b], check=False).returncode
+    if code not in (0, 1):
+        sys.exit(f"dpkg cannot compare the versions {a!r} and {b!r}")
+    return -1 if code == 0 else 1
 
 
 def newest(index: list[dict[str, str]], package: str, prefix: str = "") -> str:
@@ -86,28 +91,51 @@ def minors() -> list[str]:
     return result
 
 
-def refresh_keys(minor: str) -> None:
+def gpg(args: list[str], home: str, data: bytes = b"") -> bytes:
+    return subprocess.run(
+        ["gpg", "--batch", "--quiet", "--no-autostart", *args],
+        input=data,
+        capture_output=True,
+        check=True,
+        env={**os.environ, "GNUPGHOME": home},
+    ).stdout
+
+
+def verified_keyring(published: bytes, fingerprint: str, source: str) -> bytes:
+    """The keyring of the one key `fingerprint` from `published` (armored or
+    binary OpenPGP data), or exit if `published` holds any other primary key:
+    the result is the image's Signed-By keyring, so it trusts what it holds."""
     with tempfile.TemporaryDirectory() as home:
-        env = {**os.environ, "GNUPGHOME": home}
-        for name, (url, fingerprint) in KEYS.items():
-            armored = fetch(url.format(minor=minor))
-            keyring = subprocess.run(
-                ["gpg", "--dearmor"], input=armored, capture_output=True, check=True, env=env
-            ).stdout
-            shown = subprocess.run(
-                ["gpg", "--show-keys", "--with-colons"],
-                input=keyring,
-                capture_output=True,
-                check=True,
-                env=env,
-            ).stdout.decode()
-            fingerprints = [line.split(":")[9] for line in shown.splitlines() if line.startswith("fpr:")]
-            if not fingerprints or fingerprints[0] != fingerprint:
-                sys.exit(f"{url}: the key is {fingerprints[:1]}, not {fingerprint}; check it and update KEYS")
-            path = KEYRINGS / name
-            if path.read_bytes() != keyring:
-                path.write_bytes(keyring)
-                print(f"{name}: refreshed from {url.format(minor=minor)}", file=sys.stderr)
+        try:
+            gpg(["--import"], home, published)
+        except subprocess.CalledProcessError as e:
+            sys.exit(f"{source}: gpg cannot import the key: {e.stderr.decode().strip()}")
+        listing = gpg(["--with-colons", "--fingerprint", "--list-keys"], home).decode().splitlines()
+        primaries = []
+        for i, line in enumerate(listing):
+            if line.startswith("pub:"):
+                fpr = next((f for f in listing[i + 1 :] if f.startswith("fpr:")), "")
+                primaries.append(fpr.split(":")[9] if fpr else "?")
+        if primaries != [fingerprint]:
+            sys.exit(
+                f"{source}: holds the keys {primaries or 'none'}, not only {fingerprint};"
+                " check it and update KEYS"
+            )
+        return gpg(["--export", fingerprint], home)
+
+
+def refresh_keys(minor: str) -> None:
+    """Write each repository keyring anew from its publisher, once every one
+    of them is verified."""
+    keyrings = {}
+    for name, (url, fingerprint) in KEYS.items():
+        source = url.format(minor=minor)
+        keyrings[name] = (source, verified_keyring(fetch(source), fingerprint, source))
+    for name, (source, keyring) in keyrings.items():
+        path = KEYRINGS / name
+        if path.read_bytes() != keyring:
+            path.write_bytes(keyring)
+            print(f"{name}: refreshed from {source}", file=sys.stderr)
 
 
 def main() -> None:

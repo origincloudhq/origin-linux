@@ -138,6 +138,7 @@ To add a flavor `example`, create the mkosi profile directory
 | `check-image.sh` | Optional. Build checks of the flavor, sourced by `scripts/check-image.sh` (root file system at `$r`, version in `$version`). |
 | `guest-checks.sh` | Optional. Checks in the booted instance, run as root by `scripts/boot-test.sh` after the base's. |
 | `update-lock.py` | Optional. Pins the versions of packages from outside Debian (e.g. in `versions.lock`); `scripts/update-pins.sh` runs it with the snapshot update. |
+| `test_*.py` | Optional. Unit tests of the flavor's scripts; CI runs them with `python3 -m unittest`. |
 | `sbom-origins` | Optional. The packages that don't come from Debian, with their supplier, for the SBOM. |
 | `release-notes.sh` | Optional. Lines for the release notes, from the image's package list. |
 
@@ -182,18 +183,26 @@ configuration) plus:
 The exact versions are pinned in `mkosi.profiles/kubernetes/versions.lock`
 (the newest patch release of each minor, and the newest containerd.io 2.x).
 `mkosi.profiles/kubernetes/update-lock.py` moves them forward, and refreshes the
-keyrings when the publisher re-signs the same key; if the key itself changes,
-it fails until a person updates it. A minor not in the lock yet builds its
-newest patch release.
+keyrings when the publisher re-signs the same key (a new expiry date). Each
+keyring holds only its pinned key: if the publisher's key file holds another
+key, or the key itself changed, the script fails until a person updates it. A
+package the lock doesn't pin fails the build; nothing is installed unpinned.
+
+A refreshed keyring reaches nodes only by reimaging: a node keeps the keyring
+its image was built with, and once that key expires, `apt update` on the node
+fails for that repository. A changed keyring therefore releases the flavor's
+images (see [Releases](#releases)).
 
 The boot test also runs `kubeadm init` for the image's own Kubernetes version,
 with every preflight check (none ignored), waits for the API server's
 `/readyz`, and runs `kubeadm reset`.
 
 **Adding or dropping a minor** is one line in `mkosi.profiles/kubernetes/versions`:
-add the new minor (CI builds and tests it, and the next scheduled run pins its
-versions and releases it), drop the oldest. Keep the three newest. Check that
-the pinned containerd supports the new minor
+add the new minor, drop the oldest. Keep the three newest. Then run
+`mkosi.profiles/kubernetes/update-lock.py` (it needs python3, dpkg and gpg) and
+commit `versions.lock` with it, so that the new minor is pinned; CI builds and
+tests it, and the next scheduled run releases it. Check that the pinned
+containerd supports the new minor
 ([containerd's Kubernetes support](https://github.com/containerd/containerd/blob/main/RELEASES.md#kubernetes-support)).
 
 ## Releases
@@ -214,9 +223,12 @@ The scheduled workflow runs daily: it moves every pin forward
 (`scripts/update-pins.sh`: the newest snapshot, and each flavor's
 `update-lock.py`), builds every image from them, and releases an image when its
 package list differs from its last release (a Debian update, or a new patch
-release of Kubernetes or containerd), when Origin Linux itself is released, or
-when its last release is 30 days old. It first commits the new pins to `main`
-and tags that commit, so a tag always rebuilds what it released.
+release of Kubernetes or containerd), when its repository keyrings differ
+from its last release's, when Origin Linux itself is released, or when its last
+release is 30 days old. It first commits the new pins to `main` and tags that
+commit, so a tag always rebuilds what it released. The new pins travel between
+its jobs as a patch, which `scripts/apply-pins.sh` applies only if it changes
+nothing but the snapshot, the flavors' `versions.lock` and their keyrings.
 
 Flavor images are tagged and released the same way: `kubernetes-1-36-20261215`
 releases `kubernetes-1-36-amd64.qcow2`, its SBOM and `SHA256SUMS`, and the

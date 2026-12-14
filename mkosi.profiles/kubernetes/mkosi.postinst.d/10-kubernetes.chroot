@@ -47,12 +47,13 @@ for package in kubelet kubeadm kubectl cri-tools kubernetes-cni containerd.io; d
     version=$(awk -v minor="$minor" -v package="$package" \
         '$1 !~ /^#/ && ($1 == minor || $1 == "*") && $2 == package { v = $3 } END { print v }' \
         "$profile/versions.lock")
-    if [ -n "$version" ]; then
-        packages+=("$package=$version")
-    else
-        echo "warning: versions.lock pins no $package for $minor; installing the newest" >&2
-        packages+=("$package")
+    if [ -z "$version" ]; then
+        # Never the newest instead: a release tag must rebuild what it released.
+        echo "versions.lock pins no $package for Kubernetes $minor;" \
+            "run mkosi.profiles/kubernetes/update-lock.py and commit versions.lock" >&2
+        exit 1
     fi
+    packages+=("$package=$version")
 done
 
 apt-get "${apt_opts[@]}" update

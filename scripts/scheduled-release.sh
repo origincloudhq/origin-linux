@@ -2,8 +2,11 @@
 # Release images the scheduled workflow built against the newest pins, when
 # they changed: an image is released when its package list differs from its
 # last release (a Debian update, or a new patch release of a flavor's
-# packages), or its last release is 30 days old (or there is none). When the
-# base image is released, every flavor image is released with it.
+# packages), when its repository keyrings (mkosi.extra/usr/share/keyrings/ of
+# its flavor, or of the base) differ from its last release's (a key re-signed
+# with a new expiry date: nodes get it only from a new image), or when its
+# last release is 30 days old (or there is none). When the base image is
+# released, every flavor image is released with it.
 #
 #   scripts/scheduled-release.sh DIR
 #
@@ -24,9 +27,13 @@ today=$(date -u +%Y%m%d)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+images=$(scripts/images.py list)
+
 release=()
 for image_dir in "$dir"/*/; do
     image=$(basename "$image_dir")
+    flavor=$(jq -r --arg image "$image" '.[] | select(.image == $image) | .flavor' <<<"$images")
+    keyrings=${flavor:+mkosi.profiles/$flavor/}mkosi.extra/usr/share/keyrings
     last=$(gh release list --limit 1000 --json tagName,createdAt \
         --jq "map(select(.tagName | test(\"^${image}-[0-9]{8}(\\\\.[0-9]+)?\$\"))) | sort_by(.createdAt) | last | select(. != null) | \"\(.tagName) \(.createdAt)\"")
     if [ -z "$last" ]; then
@@ -40,10 +47,17 @@ for image_dir in "$dir"/*/; do
     gh release download "$last_tag" --pattern "$image-amd64.spdx.json" --dir "$work/$last_tag"
     scripts/sbom.py packages "$work/$last_tag/$image-amd64.spdx.json" >"$work/$image.last"
     scripts/sbom.py packages "$image_dir/$image.spdx.json" >"$work/$image.new"
+    # The checkout is shallow: fetch the tag's commit to compare against it.
+    git fetch --quiet --depth 1 origin "refs/tags/$last_tag:refs/tags/$last_tag"
+    keyrings_changed=$(git diff --name-only "refs/tags/$last_tag" -- "$keyrings")
 
     if ! diff -u "$work/$image.last" "$work/$image.new" >"$work/$image.diff"; then
         echo "$image: packages changed since $last_tag:"
         grep '^[-+][^-+]' "$work/$image.diff" || true
+        release+=("$image")
+    elif [ -n "$keyrings_changed" ]; then
+        echo "$image: keyrings changed since $last_tag:"
+        sed 's/^/  /' <<<"$keyrings_changed"
         release+=("$image")
     elif [ "$age_days" -ge "$max_age_days" ]; then
         echo "$image: unchanged, but $last_tag is $age_days days old"
