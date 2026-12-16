@@ -10,10 +10,12 @@ path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 commands=(ping traceroute dig host nslookup curl wget nc tcpdump
     nano vim vi less ps top free killall pstree lsof htop
     rsync gpg file unzip xz)
+# In a chroot of the read-only image, whose /dev is empty: no redirection to
+# /dev/null, the output is captured instead.
 check "the flavor's commands on PATH (${commands[*]})" chroot "$r" /usr/bin/env PATH="$path" /bin/sh -c '
     missing=0
     for c in "$@"; do
-        command -v "$c" >/dev/null || { echo "      missing: $c"; missing=1; }
+        found=$(command -v "$c") || { echo "      missing: $c"; missing=1; }
     done
     exit "$missing"' sh "${commands[@]}"
 check "vim is vim-tiny, the editor alternative is nano" bash -c '
