@@ -1,0 +1,11 @@
+# The standard flavor enables no unit the base doesn't. gnupg's packages
+# enable their per-user sockets on installation; gpg starts its agent and
+# dirmngr by itself when it needs them, so they stay disabled here.
+# scripts/check-image.sh (mkosi.profiles/standard/check-image.sh) fails the
+# build on any unit of the flavor's packages that is enabled.
+disable dirmngr.socket
+disable gpg-agent.socket
+disable gpg-agent-browser.socket
+disable gpg-agent-extra.socket
+disable gpg-agent-ssh.socket
+disable keyboxd.socket

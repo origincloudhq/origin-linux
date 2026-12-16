@@ -1,8 +1,14 @@
 # Origin Linux
 
 Origin Linux is Origin Cloud's own operating system image: Debian, minimal,
-current, and built reproducibly. It is the base for the images Origin builds
-on top of it (Kubernetes nodes first).
+current, and built reproducibly. It comes in two flavors:
+
+- `origin-linux-13`, **standard**: the image for an ordinary instance. The
+  minimal image plus the everyday tools people expect on a server (`ping`,
+  `dig`, `curl`, an editor, `htop`, ...; see [Flavors](#standard-origin-linux-13)).
+- `origin-linux-13-minimal`: the slim base. It boots and works, and carries
+  nothing beyond that. It is the base for the images Origin builds on top of
+  it: the standard flavor, and Kubernetes nodes.
 
 **Origin Linux boots exactly like stock Debian.** It uses the same datasource
 (cloud-init with the metadata service), DHCP, systemd-networkd, and the
@@ -10,11 +16,14 @@ bootloader and disk layout of Debian's `genericcloud` image. Nothing in it
 depends on hooks in the platform. Everything Origin-specific comes as an
 additional package.
 
-`origin-linux-13` is Debian 13 (trixie) for amd64, released as a qcow2 disk
-image. A new Debian release becomes a new image family (`origin-linux-14`),
-never an in-place upgrade.
+Both are Debian 13 (trixie) for amd64, released as qcow2 disk images. A new
+Debian release becomes new image families (`origin-linux-14`,
+`origin-linux-14-minimal`), never an in-place upgrade.
 
 ## What's in the image
+
+This section describes the base, `origin-linux-13-minimal`. Every flavor,
+standard included, has all of it, plus what [its section](#flavors) lists.
 
 ### Packages
 
@@ -81,8 +90,10 @@ pages, and no locale besides `C.UTF-8` (built into the C library).
    bugs earlier Debian image builds shipped: the build host's resolver, a
    machine-id, SSH host keys, a hostname, a password, no security updates, a
    network renderer left to chance. It also checks the bootloader, the
-   partition layout, the enabled units and that nothing beyond the package
-   set is installed.
+   partition layout, the enabled units, and the package set
+   (`scripts/package-set.py`): every declared package (`Packages=` of the base
+   and the flavor) is installed, and nothing else is, besides their
+   dependencies and Debian's essential packages.
 3. `scripts/sbom.py` writes the SPDX SBOM (every installed package with its
    version) from mkosi's manifest.
 4. `qemu-img` converts the disk to qcow2.
@@ -112,8 +123,13 @@ sudo apt-get install debian-archive-keyring qemu-utils qemu-system-x86 ovmf clou
 git clone https://github.com/systemd/mkosi /opt/mkosi  # mkosi 26 or newer
 git -C /opt/mkosi checkout v26
 
-sudo env PATH=/opt/mkosi/bin:$PATH scripts/build.sh   # out/origin-linux-13/origin-linux-13.qcow2
-scripts/boot-test.sh out/origin-linux-13/origin-linux-13.qcow2
+# origin-linux-13-minimal, the base:
+sudo env PATH=/opt/mkosi/bin:$PATH scripts/build.sh   # out/origin-linux-13-minimal/origin-linux-13-minimal.qcow2
+scripts/boot-test.sh out/origin-linux-13-minimal/origin-linux-13-minimal.qcow2
+
+# origin-linux-13, the standard flavor:
+sudo env PATH=/opt/mkosi/bin:$PATH scripts/build.sh standard   # out/origin-linux-13/origin-linux-13.qcow2
+scripts/boot-test.sh out/origin-linux-13/origin-linux-13.qcow2 standard
 ```
 
 The build fetches packages from snapshot.debian.org and builds mkosi's tools
@@ -123,7 +139,7 @@ pin to the newest snapshot, or to the one given.
 ## Flavors
 
 The base is one mkosi configuration. A flavor adds to it and produces its own
-image family; `kubernetes` is the first. A flavor stays thin: an
+image family: `standard` (`origin-linux-13`) and `kubernetes`. A flavor stays thin: an
 image holds only what is identical on every machine of that flavor. Anything
 specific to one cluster or service instance arrives at boot (cloud-init or an
 agent). Nothing internal (hostnames, addresses, credentials) is ever in an
@@ -139,7 +155,8 @@ To add a flavor `example`, create the mkosi profile directory
 | `mkosi.sandbox/` | APT sources and keyrings used while building (e.g. `etc/apt/sources.list.d/`), when the flavor installs packages from outside Debian. |
 | `mkosi.postinst.d/`, `mkosi.finalize.d/` | Scripts, e.g. enabling units. They get `$ORIGIN_FLAVOR_VERSION`. |
 | `versions` | Optional. One version per line; each builds its own image. |
-| `check-image.sh` | Optional. Build checks of the flavor, sourced by `scripts/check-image.sh` (root file system at `$r`, version in `$version`). |
+| `image` | Optional, not with `versions`. The image name, when it isn't the flavor's name (see below). |
+| `check-image.sh` | Optional. Build checks of the flavor, sourced by `scripts/check-image.sh` (root file system at `$r`, version in `$version`, `scripts/` in `$here`). |
 | `guest-checks.sh` | Optional. Checks in the booted instance, run as root by `scripts/boot-test.sh` after the base's. |
 | `update-lock.py` | Optional. Pins the versions of packages from outside Debian (e.g. in `versions.lock`); `scripts/update-pins.sh` runs it with the snapshot update. |
 | `test_*.py` | Optional. Unit tests of the flavor's scripts; CI runs them with `python3 -m unittest`. |
@@ -148,20 +165,59 @@ To add a flavor `example`, create the mkosi profile directory
 
 Units to enable go in a preset in `mkosi.extra/usr/lib/systemd/system-preset/`
 (e.g. `20-example.preset`): the image disables every unit no preset enables.
+Per-user units are left as their packages set them; a flavor that installs a
+package enabling one disables it in `mkosi.extra/usr/lib/systemd/user-preset/`
+unless the flavor means to enable it.
 
-Image names: a flavor without `versions` builds the image `example`; with
-versions `1.35` and `1.36` it builds `example-1-35` and `example-1-36`. Build
+Image names (`scripts/images.py`): the base is `origin-linux-13-minimal`. A
+flavor without `versions` builds the image `example`; with versions `1.35`
+and `1.36` it builds `example-1-35` and `example-1-36`; with a file `image`,
+the name in it (`standard` builds `origin-linux-13`). Names are unique. Build
 one with `sudo scripts/build.sh example 1.35`, and boot-test it with
 `scripts/boot-test.sh out/example-1-35/example-1-35.qcow2 example`.
 `scripts/images.py list` shows all images; CI and the scheduled workflow build
 every one of them. The build checks apply to flavors too.
 
+### `standard`: `origin-linux-13`
+
+The image for an ordinary instance, and the one the plain name
+`origin-linux-13` stands for. It is `origin-linux-13-minimal` (same snapshot,
+same configuration, same boot path) plus these packages and their
+dependencies, without recommends, documentation or man pages:
+
+| Package | Why |
+|---|---|
+| `iputils-ping`, `traceroute`, `bind9-dnsutils` | `ping`, `traceroute`, `dig`/`host`/`nslookup`. |
+| `curl`, `wget`, `netcat-openbsd`, `tcpdump` | HTTP and socket debugging. |
+| `nano`, `vim-tiny`, `less` | Editing and paging. `vim` runs `vim-tiny` (an alternative of low priority, so the `vim` package takes it over); the `editor` default stays Debian's (`nano`). |
+| `bash-completion` | Completion for interactive shells. |
+| `procps`, `psmisc`, `lsof`, `htop` | `ps`/`top`/`free`, `killall`/`pstree`, open files, a process view. |
+| `rsync`, `gnupg`, `file`, `unzip`, `xz-utils` | Everyday file handling; `gpg` for third-party APT keys. |
+
+Debian 13's `ping` has neither a capability nor setuid: without root, it
+sends its echo requests over the unprivileged ICMP socket that
+`net.ipv4.ping_group_range` opens. Debian sets that in
+`linux-sysctl-defaults`, which `iputils-ping` recommends, along with its
+other default sysctls; the flavor sets only this one
+(`/usr/lib/sysctl.d/60-origin-ping.conf`, every group), so its other sysctls
+stay those of the minimal image.
+
+It enables no unit the minimal image doesn't. gnupg enables its per-user
+sockets (`gpg-agent*.socket`, `dirmngr.socket`) when installed; the flavor's
+user preset disables them, and `gpg` starts its agent itself when it needs it.
+The build checks fail on any enabled unit of the flavor's packages.
+
+The boot test also checks that the tools are on the default user's `PATH`,
+that `dig` resolves a public name through the instance's resolver, that
+`curl` fetches over HTTPS, and that `ping` works without root (on loopback:
+QEMU's user networking passes no ICMP).
+
 ### `kubernetes`: Kubernetes nodes
 
 One image per Kubernetes minor version, for workers (and control planes) that
 join a cluster with kubeadm: `kubernetes-1-35`, `kubernetes-1-36` and
-`kubernetes-1-37`. Each is Origin Linux 13 (same snapshot, same packages and
-configuration) plus:
+`kubernetes-1-37`. Each is `origin-linux-13-minimal` (same snapshot, same
+packages and configuration) plus:
 
 - containerd 2.x: `containerd.io` from Docker's repository, because Debian 13
   ships containerd 1.7 and Kubernetes 1.36 dropped support for containerd 1.x.
@@ -211,12 +267,14 @@ containerd supports the new minor
 
 ## Releases
 
-A tag `<image>-<YYYYMMDD>[.<n>]` releases that image: `origin-linux-13-20261213`,
-then `origin-linux-13-20261213.1` for a second release the same day. The
+A tag `<image>-<YYYYMMDD>[.<n>]` releases that image: `origin-linux-13-20261217`
+(standard), then `origin-linux-13-20261217.1` for a second release the same
+day; `origin-linux-13-minimal-20261217` releases the minimal image. The
 release workflow builds the image from the tagged commit, checks and
 boot-tests it, and creates the GitHub release with:
 
-- `<image>-amd64.qcow2`, the image, such as `origin-linux-13-amd64.qcow2`;
+- `<image>-amd64.qcow2`, the image, such as `origin-linux-13-amd64.qcow2` or
+  `origin-linux-13-minimal-amd64.qcow2`;
 - `<image>-amd64.spdx.json`, its SBOM;
 - `SHA256SUMS` for both.
 
@@ -228,8 +286,9 @@ The scheduled workflow runs daily: it moves every pin forward
 `update-lock.py`), builds every image from them, and releases an image when its
 package list differs from its last release (a Debian update, or a new patch
 release of Kubernetes or containerd), when its repository keyrings differ
-from its last release's, when Origin Linux itself is released, or when its last
-release is 30 days old. It first commits the new pins to `main` and tags that
+from its last release's, when the base (`origin-linux-13-minimal`) is
+released, which releases every image built on it, or when its last release is
+30 days old. It first commits the new pins to `main` and tags that
 commit, so a tag always rebuilds what it released. The new pins travel between
 its jobs as a patch, which `scripts/apply-pins.sh` applies only if it changes
 nothing but the snapshot, the flavors' `versions.lock` and their keyrings.

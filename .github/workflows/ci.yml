@@ -22,6 +22,7 @@ jobs:
         run: python3 -m py_compile scripts/*.py mkosi.profiles/*/*.py
       - name: tests
         run: |
+          python3 -m unittest discover -v -s scripts -p 'test_*.py'
           for flavor in mkosi.profiles/*/; do
             if compgen -G "$flavor/test_*.py" >/dev/null; then
               python3 -m unittest discover -v -s "$flavor" -p 'test_*.py'

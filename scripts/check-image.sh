@@ -6,14 +6,15 @@
 #   sudo scripts/check-image.sh IMAGE.raw [FLAVOR [VERSION]]
 #
 # A flavor adds its own checks in mkosi.profiles/<flavor>/check-image.sh,
-# sourced at the end with the root file system at $r and the version in
-# $version.
+# sourced at the end with the root file system at $r, the version in $version
+# and this directory (scripts/) in $here.
 set -uo pipefail
 
 img=$(realpath "$1")
 flavor=${2:-}
 version=${3:-}
-profile=$(cd "$(dirname "$0")/.." && pwd)/mkosi.profiles/$flavor
+here=$(cd "$(dirname "$0")" && pwd)
+profile=$here/../mkosi.profiles/$flavor
 failed=0
 
 check() {
@@ -141,7 +142,10 @@ for unit in ssh.service origin-ssh-keygen.service \
 done
 check "ssh.socket not enabled" bash -c '! systemctl --root="$0" is-enabled --quiet ssh.socket' "$r"
 
-# Nothing more than the package set.
+# Nothing more than the package set: the declared packages (the base's, and
+# the flavor's), what they depend on, and the essential packages.
+check "the package set${flavor:+ of $flavor} installed, nothing beyond it and its dependencies" \
+    "$here/package-set.py" check "$r" "$flavor"
 check "no compiler" \
     test -z "$(find "$r/usr/bin" -regextype egrep -regex '.*/(cc|c\+\+|gcc|g\+\+|clang|rustc)(-[0-9.]+)?' -print -quit)"
 check "no man pages" test -z "$(find "$r/usr/share/man" -type f -print -quit 2>/dev/null)"
