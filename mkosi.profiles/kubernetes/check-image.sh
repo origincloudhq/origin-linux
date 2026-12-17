@@ -49,6 +49,16 @@ done
 check "kubelet waits for kubeadm's configuration" \
     grep -qsx 'ConditionPathExists=/var/lib/kubelet/config.yaml' "$r"/usr/lib/systemd/system/kubelet.service.d/*.conf
 
+join_unit=$r/usr/lib/systemd/system/origin-kubernetes-join.service
+check "origin-kubernetes-join.service enabled" \
+    systemctl --root="$r" is-enabled --quiet origin-kubernetes-join.service
+check "the join script is installed, with python3 to run it" \
+    test -x "$r/usr/libexec/origin/kubernetes-join" -a -x "$r/usr/bin/python3"
+check "the join runs only on a node that hasn't joined" \
+    grep -qx 'ConditionPathExists=!/etc/kubernetes/kubelet.conf' "$join_unit"
+check "the join isn't ordered before the kubelet (kubeadm join restarts it)" \
+    bash -c '! grep -qE "^Before=.*kubelet" "$0"' "$join_unit"
+
 # Nothing cluster-specific. The kubelet package ships two empty marker files,
 # /etc/kubernetes/manifests/.kubelet-keep and /var/lib/kubelet/.kubelet-keep,
 # so that dpkg keeps those directories; they are allowed while they are empty

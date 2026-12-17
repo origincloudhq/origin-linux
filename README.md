@@ -236,6 +236,23 @@ packages and configuration) plus:
 - `containerd` and `kubelet` enabled. The kubelet starts only once kubeadm has
   written `/var/lib/kubelet/config.yaml` (`kubeadm init` or `join` then starts
   it); before that it isn't running, instead of restarting every few seconds.
+- `origin-kubernetes-join.service`, which joins a node of an Origin Cloud
+  managed cluster on its first boot (`/usr/libexec/origin/kubernetes-join`).
+  The node's user data, a `#cloud-config` of comments headed
+  `# Origin Cloud Kubernetes node`, names its cluster in a line
+  `# ORIGINCLOUD_KUBERNETES_CLUSTER=//kubernetes.origincloudapis.eu/projects/…/clusters/…`.
+  The script takes the instance's credential from the metadata service, asks
+  the cluster's `generateNodeJoinToken` method of
+  `https://kubernetes.origincloudapis.eu` for the endpoint, the cluster's CA
+  and a single-use bootstrap token, and runs `kubeadm join` with them (file
+  discovery). The credential goes only to that host, whatever the user data
+  says. The token stays in memory and under `/run`:
+  `/etc/kubernetes/bootstrap-kubelet.conf` is a link there during the join,
+  and both are removed after it. Origin answers once per instance, so a node
+  whose join failed is replaced, not retried; `journalctl -u
+  origin-kubernetes-join` says why it failed. An instance whose user data
+  names no cluster, and a node that has joined, skip the unit; on any other
+  cluster, run `kubeadm join` yourself as before.
 - Nothing cluster-specific: no token, endpoint, certificate, kubeconfig or
   container image. CNI plugins, the cloud controller manager and CSI drivers
   are installed into the cluster, not the image.
@@ -252,6 +269,10 @@ A refreshed keyring reaches nodes only by reimaging: a node keeps the keyring
 its image was built with, and once that key expires, `apt update` on the node
 fails for that repository. A changed keyring therefore releases the flavor's
 images (see [Releases](#releases)).
+
+The boot test checks that the join unit ran and did nothing (its user data
+names no cluster); `mkosi.profiles/kubernetes/test_kubernetes_join.py` tests
+the script itself. The live join is checked on Origin Cloud.
 
 The boot test also runs `kubeadm init` for the image's own Kubernetes version,
 with every preflight check (none ignored), waits for the API server's

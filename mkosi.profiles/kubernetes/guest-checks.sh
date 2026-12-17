@@ -37,6 +37,14 @@ check "containerd running" systemctl is-active --quiet containerd
 check "crictl reaches containerd" bash -c 'crictl info >/dev/null'
 check "kubelet enabled" systemctl is-enabled --quiet kubelet
 check "kubelet not running before a join" bash -c '! systemctl is-active --quiet kubelet'
+# The boot test's user data names no cluster: the join unit ran and did nothing.
+check "origin-kubernetes-join enabled" systemctl is-enabled --quiet origin-kubernetes-join
+check "origin-kubernetes-join didn't fail without a cluster in the user data" \
+    wait_for 60 bash -c '
+        eval "$(systemctl show -p ConditionTimestampMonotonic -p ConditionResult \
+            -p ActiveState -p Result origin-kubernetes-join)"
+        [ "${ConditionTimestampMonotonic:-0}" != 0 ] &&
+            { [ "$ConditionResult" = no ] || { [ "$ActiveState" = active ] && [ "$Result" = success ]; }; }'
 check "overlay and br_netfilter loaded" bash -c 'lsmod | grep -qw ^overlay && lsmod | grep -qw ^br_netfilter'
 check "net.ipv4.ip_forward = 1" test "$(sysctl -n net.ipv4.ip_forward)" = 1
 check "net.bridge.bridge-nf-call-iptables = 1" test "$(sysctl -n net.bridge.bridge-nf-call-iptables)" = 1
