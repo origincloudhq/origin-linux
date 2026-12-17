@@ -1,0 +1,330 @@
+#!/usr/bin/python3
+"""Join this node to its Origin Cloud managed Kubernetes cluster, once.
+
+Run by origin-kubernetes-join.service on boot, until the node has joined.
+
+1. The instance's user data (cloud-init's copy) names the cluster: a
+   `#cloud-config` of comments whose header is `# Origin Cloud Kubernetes
+   node`, and a line `# ORIGINCLOUD_KUBERNETES_CLUSTER=<the cluster's full
+   name>`. User data without that header isn't a node's: nothing happens.
+   The name must be a cluster of kubernetes.origincloudapis.eu; the host
+   the credential goes to is fixed here, never taken from user data.
+2. The metadata service gives the instance's credential: the access token
+   of the service account the instance runs as.
+3. With it, GenerateNodeJoinToken on the cluster answers the endpoint, the
+   cluster's CA certificate and a bootstrap token. Origin answers it once
+   per instance: an instance whose join failed after that is replaced.
+4. kubeadm join, with file discovery (the CA and the endpoint as the API
+   answered them) and the bootstrap token. The kubelet gets
+   --cloud-provider=external from /etc/default/kubelet.
+
+The token and the credential stay in memory and under /run (a tmpfs, mode
+0700): the join's files are there, and /etc/kubernetes/bootstrap-kubelet.conf,
+the kubeconfig kubeadm writes the token into for the kubelet's TLS
+bootstrap, is a link into it. None of them is logged, and all are removed
+once the join has ended. What stays on disk is the kubelet's own
+certificate, as on any kubeadm node.
+"""
+
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+
+USER_DATA = "/var/lib/cloud/instance/user-data.txt"
+USER_DATA_HEADER = "# Origin Cloud Kubernetes node"
+USER_DATA_CLUSTER_KEY = "ORIGINCLOUD_KUBERNETES_CLUSTER"
+
+API = "https://kubernetes.origincloudapis.eu/v1beta1/"
+CLUSTER_NAME = re.compile(
+    r"//kubernetes\.origincloudapis\.eu/"
+    r"(projects/[a-z][a-z0-9-]{0,62}/regions/[a-z][a-z0-9-]{0,62}"
+    r"/clusters/cls-[1-9A-HJ-NP-Za-km-z]{10,11})"
+)
+
+METADATA = "http://169.254.169.254"
+METADATA_SESSION_TTL = "300"
+
+RUN_DIR = "/run/origin-kubernetes-join"
+KUBELET_KUBECONFIG = "/etc/kubernetes/kubelet.conf"
+BOOTSTRAP_KUBECONFIG = "/etc/kubernetes/bootstrap-kubelet.conf"
+
+# How long the credential and the token are asked for, through network
+# hiccups and a metadata service that can't issue yet.
+ASK_FOR = 600
+# kubeadm join is not started with less validity left than this.
+JOIN_MARGIN = 60
+JOIN_ATTEMPTS = 3
+
+
+class JoinError(Exception):
+    """A step failed; its message is safe to log (it never holds a secret)."""
+
+
+def log(message):
+    print(message, flush=True)
+
+
+def cluster_from_user_data(text):
+    """The cluster's relative name, or None for user data not a node's.
+
+    Raises JoinError for a node's user data that names no cluster of
+    kubernetes.origincloudapis.eu.
+    """
+    lines = text.splitlines()
+    if USER_DATA_HEADER not in (line.rstrip() for line in lines[:2]):
+        return None
+    prefix = f"# {USER_DATA_CLUSTER_KEY}="
+    values = [line[len(prefix):].strip() for line in lines if line.startswith(prefix)]
+    if len(values) != 1:
+        raise JoinError(
+            f"the user data is a Kubernetes node's but names {len(values)} clusters "
+            f"(# {USER_DATA_CLUSTER_KEY}=...), not one"
+        )
+    match = CLUSTER_NAME.fullmatch(values[0])
+    if not match:
+        raise JoinError(
+            f"the user data names {values[0]!r}, not a cluster of kubernetes.origincloudapis.eu"
+        )
+    return match.group(1)
+
+
+def _error_detail(error):
+    """What an HTTP error answered, for the log: status and message only."""
+    try:
+        body = json.loads(error.read() or b"{}")
+        message = body.get("error", {}).get("message") or body.get("message")
+    except (ValueError, AttributeError, OSError):
+        message = None
+    return f"{error.code} {message}" if message else str(error.code)
+
+
+def call(request, deadline, opener=urllib.request.urlopen, sleep=time.sleep, now=time.monotonic):
+    """The answer's body, retried on network errors, 429 and 5xx until deadline.
+
+    Any other HTTP error is final: JoinError with its status and message.
+    """
+    delay = 2
+    while True:
+        try:
+            with opener(request, timeout=30) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            detail = _error_detail(error)
+            if error.code != 429 and error.code < 500:
+                raise JoinError(f"{request.get_method()} {request.full_url}: {detail}") from None
+            problem = detail
+        except (urllib.error.URLError, OSError) as error:
+            problem = str(getattr(error, "reason", error))
+        if now() + delay > deadline:
+            raise JoinError(f"{request.get_method()} {request.full_url}: {problem}, giving up")
+        log(f"{request.get_method()} {request.full_url}: {problem}, again in {delay} s")
+        sleep(delay)
+        delay = min(delay * 2, 30)
+
+
+def instance_credential(deadline, **kw):
+    """The access token of the service account the instance runs as."""
+    session = call(
+        urllib.request.Request(
+            f"{METADATA}/latest/api/token",
+            method="PUT",
+            headers={"X-Origincloud-Metadata-Token-TTL-Seconds": METADATA_SESSION_TTL},
+        ),
+        deadline,
+        **kw,
+    ).decode()
+    body = call(
+        urllib.request.Request(
+            f"{METADATA}/latest/meta-data/service-account/token",
+            headers={"X-Origincloud-Metadata-Token": session},
+        ),
+        deadline,
+        **kw,
+    )
+    try:
+        token = json.loads(body)["access_token"]
+    except (ValueError, KeyError, TypeError):
+        raise JoinError("the metadata service's credential has no access_token") from None
+    if not isinstance(token, str) or not token:
+        raise JoinError("the metadata service's credential has no access_token")
+    return token
+
+
+class Answer:
+    """GenerateNodeJoinToken's answer. Its repr never shows the token."""
+
+    def __init__(self, body):
+        try:
+            data = json.loads(body)
+        except ValueError:
+            raise JoinError("the join answer isn't JSON") from None
+
+        def field(*names):
+            for name in names:
+                value = data.get(name)
+                if isinstance(value, str) and value:
+                    return value
+            raise JoinError(f"the join answer has no {names[0]}")
+
+        self.endpoint = field("endpoint")
+        self.ca = field("clusterCaCertificate", "cluster_ca_certificate")
+        self.token = field("token")
+        expire = field("expireTime", "expire_time")
+        if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?", self.endpoint):
+            raise JoinError(f"the join answer's endpoint {self.endpoint!r} isn't https://host[:port]")
+        if "-----BEGIN CERTIFICATE-----" not in self.ca:
+            raise JoinError("the join answer's CA certificate isn't PEM")
+        if not re.fullmatch(r"[a-z0-9]{6}\.[a-z0-9]{16}", self.token):
+            raise JoinError("the join answer's token isn't a bootstrap token")
+        try:
+            # RFC 3339 as protobuf's JSON writes it, with up to 9 fractional
+            # digits; datetime takes 6.
+            normal = re.sub(r"(\.\d{6})\d+", r"\1", expire).replace("Z", "+00:00")
+            self.expire_time = datetime.fromisoformat(normal)
+        except ValueError:
+            raise JoinError(f"the join answer's expireTime {expire!r} isn't a time") from None
+        if self.expire_time.tzinfo is None:
+            self.expire_time = self.expire_time.replace(tzinfo=timezone.utc)
+
+    def __repr__(self):
+        return f"Answer(endpoint={self.endpoint!r}, token={self.token.split('.')[0]}.***)"
+
+
+def generate_join_token(cluster, credential, deadline, **kw):
+    request = urllib.request.Request(
+        f"{API}{cluster}:generateNodeJoinToken",
+        method="POST",
+        data=b"{}",
+        headers={"Authorization": f"Bearer {credential}", "Content-Type": "application/json"},
+    )
+    return Answer(call(request, deadline, **kw))
+
+
+def _write_private(path, content):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(content)
+
+
+def write_join_files(run_dir, answer):
+    """The discovery kubeconfig and kubeadm's JoinConfiguration, under run_dir.
+
+    Both are JSON, which kubeadm reads as YAML. Returns the configuration's path.
+    """
+    os.makedirs(run_dir, mode=0o700, exist_ok=True)
+    os.chmod(run_dir, 0o700)
+    discovery = os.path.join(run_dir, "discovery.conf")
+    _write_private(
+        discovery,
+        json.dumps(
+            {
+                "apiVersion": "v1",
+                "kind": "Config",
+                "clusters": [
+                    {
+                        "name": "cluster",
+                        "cluster": {
+                            "server": answer.endpoint.rstrip("/"),
+                            "certificate-authority-data": base64.b64encode(
+                                answer.ca.encode()
+                            ).decode(),
+                        },
+                    }
+                ],
+                "contexts": [{"name": "join", "context": {"cluster": "cluster"}}],
+                "current-context": "join",
+                "users": [],
+            }
+        ),
+    )
+    config = os.path.join(run_dir, "join.conf")
+    _write_private(
+        config,
+        json.dumps(
+            {
+                "apiVersion": "kubeadm.k8s.io/v1beta4",
+                "kind": "JoinConfiguration",
+                "discovery": {
+                    "file": {"kubeConfigPath": discovery},
+                    "tlsBootstrapToken": answer.token,
+                },
+                "nodeRegistration": {"criSocket": "unix:///run/containerd/containerd.sock"},
+            }
+        ),
+    )
+    return config
+
+
+def link_bootstrap_kubeconfig(run_dir, bootstrap=BOOTSTRAP_KUBECONFIG):
+    """Make kubeadm write the bootstrap kubeconfig, with the token, into run_dir."""
+    os.makedirs(os.path.dirname(bootstrap), exist_ok=True)
+    if os.path.lexists(bootstrap):
+        os.remove(bootstrap)
+    os.symlink(os.path.join(run_dir, "bootstrap-kubelet.conf"), bootstrap)
+
+
+def join(answer, run_dir=RUN_DIR, bootstrap=BOOTSTRAP_KUBECONFIG, kubelet_conf=KUBELET_KUBECONFIG,
+         run=subprocess.run, clock=lambda: datetime.now(timezone.utc)):
+    """kubeadm join while the token is valid, with a reset between attempts."""
+    config = write_join_files(run_dir, answer)
+    for attempt in range(1, JOIN_ATTEMPTS + 1):
+        left = (answer.expire_time - clock()).total_seconds()
+        if left < JOIN_MARGIN:
+            raise JoinError(f"the join token expires in {int(left)} s, too soon to join")
+        link_bootstrap_kubeconfig(run_dir, bootstrap)
+        log(f"kubeadm join {answer.endpoint} (attempt {attempt} of {JOIN_ATTEMPTS})")
+        result = run(["kubeadm", "join", "--config", config], check=False)
+        if result.returncode == 0 and os.path.exists(kubelet_conf):
+            return
+        log(f"kubeadm join failed ({result.returncode})")
+        run(["kubeadm", "reset", "--force"], check=False)
+    raise JoinError(f"kubeadm join failed {JOIN_ATTEMPTS} times")
+
+
+def clean_up(run_dir=RUN_DIR, bootstrap=BOOTSTRAP_KUBECONFIG):
+    if os.path.islink(bootstrap):
+        os.remove(bootstrap)
+    shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def main():
+    if os.path.exists(KUBELET_KUBECONFIG):
+        log("this node has joined its cluster already")
+        return 0
+    try:
+        with open(USER_DATA, encoding="utf-8", errors="replace") as f:
+            user_data = f.read()
+    except FileNotFoundError:
+        user_data = ""
+    try:
+        cluster = cluster_from_user_data(user_data)
+        if cluster is None:
+            log("the user data names no cluster: not a node of a managed cluster, nothing to join")
+            return 0
+        log(f"joining //kubernetes.origincloudapis.eu/{cluster}")
+        deadline = time.monotonic() + ASK_FOR
+        credential = instance_credential(deadline)
+        answer = generate_join_token(cluster, credential, deadline)
+        del credential
+        log(f"got a join token for {answer.endpoint}, valid until {answer.expire_time.isoformat()}")
+        try:
+            join(answer)
+        finally:
+            clean_up()
+    except JoinError as error:
+        log(f"can't join: {error}")
+        return 1
+    log("this node has joined its cluster")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

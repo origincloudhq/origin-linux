@@ -1,0 +1,27 @@
+# Joins the node to its managed Kubernetes cluster on first boot: reads the
+# cluster's name from the instance's user data, gets a single-use bootstrap
+# token for it with the instance's credential, and runs kubeadm join
+# (/usr/libexec/origin/kubernetes-join says how). An instance whose user data
+# names no cluster, and a node that has joined, skip it.
+#
+# No Before=kubelet.service: kubeadm join restarts the kubelet from inside
+# this unit, which would wait on a kubelet start job ordered after it.
+[Unit]
+Description=Join this node to its Origin Cloud Kubernetes cluster
+Documentation=https://github.com/origincloudhq/origin-linux#kubernetes-kubernetes-nodes
+Wants=network-online.target containerd.service
+After=network-online.target cloud-config.service containerd.service
+ConditionPathExists=!/etc/kubernetes/kubelet.conf
+ConditionPathExists=/var/lib/cloud/instance/user-data.txt
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/origin/kubernetes-join
+# Up to 10 minutes for the credential and the token, then kubeadm join for as
+# long as the token is valid (15 minutes at most).
+TimeoutStartSec=30min
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

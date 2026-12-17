@@ -2,3 +2,4 @@
 # disables the rest).
 enable containerd.service
 enable kubelet.service
+enable origin-kubernetes-join.service
