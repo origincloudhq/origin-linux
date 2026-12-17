@@ -64,6 +64,18 @@ JOIN_MARGIN = 60
 JOIN_ATTEMPTS = 3
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: urllib would send the Authorization header on."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# No proxy from the environment and no redirects: the credential and the
+# token go to the host named and nowhere else.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
 class JoinError(Exception):
     """A step failed; its message is safe to log (it never holds a secret)."""
 
@@ -106,15 +118,18 @@ def _error_detail(error):
     return f"{error.code} {message}" if message else str(error.code)
 
 
-def call(request, deadline, opener=urllib.request.urlopen, sleep=time.sleep, now=time.monotonic):
+def call(request, deadline, opener=_OPENER.open, sleep=time.sleep, now=time.monotonic, timeout=30):
     """The answer's body, retried on network errors, 429 and 5xx until deadline.
 
-    Any other HTTP error is final: JoinError with its status and message.
+    Any other HTTP error is final, a redirect too: JoinError with its status
+    and message. Retrying the join token's request is safe: Origin answers
+    an instance once, so a retry after an answer that got lost is refused,
+    which is what not retrying would have come to.
     """
     delay = 2
     while True:
         try:
-            with opener(request, timeout=30) as response:
+            with opener(request, timeout=timeout) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
             detail = _error_detail(error)
@@ -166,6 +181,8 @@ class Answer:
             data = json.loads(body)
         except ValueError:
             raise JoinError("the join answer isn't JSON") from None
+        if not isinstance(data, dict):
+            raise JoinError("the join answer isn't a JSON object")
 
         def field(*names):
             for name in names:
@@ -178,7 +195,7 @@ class Answer:
         self.ca = field("clusterCaCertificate", "cluster_ca_certificate")
         self.token = field("token")
         expire = field("expireTime", "expire_time")
-        if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?", self.endpoint):
+        if not re.fullmatch(r"https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?/?", self.endpoint):
             raise JoinError(f"the join answer's endpoint {self.endpoint!r} isn't https://host[:port]")
         if "-----BEGIN CERTIFICATE-----" not in self.ca:
             raise JoinError("the join answer's CA certificate isn't PEM")
@@ -205,7 +222,7 @@ def generate_join_token(cluster, credential, deadline, **kw):
         data=b"{}",
         headers={"Authorization": f"Bearer {credential}", "Content-Type": "application/json"},
     )
-    return Answer(call(request, deadline, **kw))
+    return Answer(call(request, deadline, timeout=60, **kw))
 
 
 def _write_private(path, content):
@@ -257,6 +274,9 @@ def write_join_files(run_dir, answer):
                     "tlsBootstrapToken": answer.token,
                 },
                 "nodeRegistration": {"criSocket": "unix:///run/containerd/containerd.sock"},
+                # kubeadm waits 5 minutes by default for an answer it can't
+                # use; the token lasts 15.
+                "timeouts": {"discovery": "1m0s"},
             }
         ),
     )
@@ -264,11 +284,18 @@ def write_join_files(run_dir, answer):
 
 
 def link_bootstrap_kubeconfig(run_dir, bootstrap=BOOTSTRAP_KUBECONFIG):
-    """Make kubeadm write the bootstrap kubeconfig, with the token, into run_dir."""
+    """Make kubeadm write the bootstrap kubeconfig, with the token, into run_dir.
+
+    kubeadm writes through the link and removes only the link; the file an
+    earlier attempt wrote is removed here, or kubeadm's preflight finds it.
+    """
+    target = os.path.join(run_dir, "bootstrap-kubelet.conf")
+    if os.path.lexists(target):
+        os.remove(target)
     os.makedirs(os.path.dirname(bootstrap), exist_ok=True)
     if os.path.lexists(bootstrap):
         os.remove(bootstrap)
-    os.symlink(os.path.join(run_dir, "bootstrap-kubelet.conf"), bootstrap)
+    os.symlink(target, bootstrap)
 
 
 def join(answer, run_dir=RUN_DIR, bootstrap=BOOTSTRAP_KUBECONFIG, kubelet_conf=KUBELET_KUBECONFIG,
@@ -296,6 +323,20 @@ def clean_up(run_dir=RUN_DIR, bootstrap=BOOTSTRAP_KUBECONFIG):
 
 
 def main():
+    if sys.argv[1:] == ["--clean-up"]:
+        # ExecStopPost: also after a timeout or SIGTERM, which skip finally.
+        clean_up()
+        return 0
+    try:
+        return join_once()
+    except Exception as error:  # pylint: disable=broad-except
+        # Its type only: a message or a traceback could hold a header.
+        log(f"can't join: unexpected {type(error).__name__}")
+        clean_up()
+        return 1
+
+
+def join_once():
     if os.path.exists(KUBELET_KUBECONFIG):
         log("this node has joined its cluster already")
         return 0

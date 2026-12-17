@@ -9,8 +9,9 @@
 [Unit]
 Description=Join this node to its Origin Cloud Kubernetes cluster
 Documentation=https://github.com/origincloudhq/origin-linux#kubernetes-kubernetes-nodes
-Wants=network-online.target containerd.service
-After=network-online.target cloud-config.service containerd.service
+# time-sync: the token's expiry is compared with the instance's clock.
+Wants=network-online.target containerd.service time-sync.target
+After=network-online.target time-sync.target cloud-config.service containerd.service
 ConditionPathExists=!/etc/kubernetes/kubelet.conf
 ConditionPathExists=/var/lib/cloud/instance/user-data.txt
 
@@ -18,6 +19,8 @@ ConditionPathExists=/var/lib/cloud/instance/user-data.txt
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/libexec/origin/kubernetes-join
+# The token's files under /run and the link to them, even after a timeout.
+ExecStopPost=/usr/libexec/origin/kubernetes-join --clean-up
 # Up to 10 minutes for the credential and the token, then kubeadm join for as
 # long as the token is valid (15 minutes at most).
 TimeoutStartSec=30min

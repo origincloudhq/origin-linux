@@ -6,12 +6,14 @@
 Calls no network and no kubeadm: both are stand-ins.
 """
 
+import http.server
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 import urllib.error
 from datetime import datetime, timedelta, timezone
@@ -138,12 +140,54 @@ class Http(unittest.TestCase):
         self.assertEqual(answer.token, TOKEN)
 
 
+class Redirects(unittest.TestCase):
+    """A redirect isn't followed: urllib would send the Authorization header on."""
+
+    def test_a_redirect_is_final_and_sends_the_credential_nowhere(self):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_POST
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            request = kj.urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/join", method="POST", data=b"{}",
+                headers={"Authorization": "Bearer credential"})
+            with self.assertRaises(kj.JoinError) as raised:
+                kj.call(request, deadline=1e9, sleep=lambda s: None)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIn("302", str(raised.exception))
+        self.assertEqual(seen, [("/join", "Bearer credential")])
+
+
 class Answers(unittest.TestCase):
     def test_an_answer_is_read_and_never_shows_its_token(self):
         answer = kj.Answer(answer_body())
         self.assertEqual(answer.endpoint, "https://203.0.113.10:6443")
         self.assertEqual(answer.expire_time, datetime(2026, 12, 17, 12, 15, 0, 123456, timezone.utc))
         self.assertNotIn(TOKEN.split(".")[1], repr(answer))
+
+    def test_an_ipv6_endpoint_is_read(self):
+        self.assertEqual(kj.Answer(answer_body(endpoint="https://[2001:db8::1]:6443")).endpoint,
+                         "https://[2001:db8::1]:6443")
+
+    def test_an_answer_that_is_not_an_object_is_refused(self):
+        with self.assertRaises(kj.JoinError):
+            kj.Answer(b"[]")
 
     def test_a_bad_answer_is_refused_without_its_token(self):
         for changes in [
@@ -175,14 +219,21 @@ class Join(unittest.TestCase):
         def run(command, check):
             self.commands.append(command)
             if command[1] == "join":
-                # What kubeadm does: the bootstrap kubeconfig, then the kubelet's.
+                # What kubeadm does: its preflight refuses a bootstrap
+                # kubeconfig that exists (os.Stat, through a link), it writes
+                # one through the link, then removes the link alone.
+                if os.path.exists(self.bootstrap):
+                    return SimpleNamespace(returncode=1)
                 with open(self.bootstrap, "w") as f:
                     f.write(TOKEN)
+                os.remove(self.bootstrap)
                 ok = outcomes.pop(0)
                 if ok:
                     with open(self.kubelet_conf, "w") as f:
                         f.write("kubelet")
                 return SimpleNamespace(returncode=0 if ok else 1)
+            if os.path.lexists(self.bootstrap):  # kubeadm reset
+                os.remove(self.bootstrap)
             return SimpleNamespace(returncode=0)
 
         return run
@@ -213,6 +264,7 @@ class Join(unittest.TestCase):
         self.assertTrue(self.commands[0][3].startswith(self.run_dir))
         self.assertTrue(all(p.startswith("run/") for p in self.left_behind), self.left_behind)
         self.assertIn("run/origin-kubernetes-join/bootstrap-kubelet.conf", self.left_behind)
+        self.assertFalse(any(p.startswith("etc/") for p in self.left_behind))
         self.assertFalse(os.path.lexists(self.bootstrap))
         self.assertFalse(os.path.exists(self.run_dir))
         self.assertEqual(self.files_with_token(), [])
@@ -231,6 +283,7 @@ class Join(unittest.TestCase):
         self.assertEqual(cluster["server"], "https://203.0.113.10:6443")
         self.assertEqual(kj.base64.b64decode(cluster["certificate-authority-data"]).decode(), CA)
         self.assertEqual(discovery["users"], [])
+        self.assertEqual(join["timeouts"]["discovery"], "1m0s")
 
     def test_a_failed_join_is_reset_and_tried_again(self):
         self.join([False, True])
