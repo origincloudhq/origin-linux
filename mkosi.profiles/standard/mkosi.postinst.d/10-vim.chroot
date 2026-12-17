@@ -1,0 +1,6 @@
+#!/bin/sh
+# `vim` on PATH: vim-tiny registers vi, view, ex and editor, but not vim.
+# Priority 10, below the vim package's own (30), so installing vim takes the
+# name over. The editor alternative stays Debian's choice (nano).
+set -eu
+update-alternatives --install /usr/bin/vim vim /usr/bin/vim.tiny 10
