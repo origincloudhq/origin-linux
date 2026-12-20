@@ -2,7 +2,9 @@
 # Make mkosi's disk image bootable the way Debian's genericcloud image is, then
 # add the unpartitioned tail.
 #
-#   sudo scripts/finalize-disk.sh IMAGE.raw
+#   sudo bases/origin-linux-13-minimal/finalize-disk.sh IMAGE.raw
+#
+# scripts/build.sh runs it after mkosi, for every image on this base.
 #
 # grub-cloud-amd64's own postinst installs GRUB for BIOS (core.img in the BIOS
 # boot partition) and for UEFI (shim and signed GRUB in the ESP, also at the
@@ -33,7 +35,7 @@ for _ in $(seq 50); do
     sleep 0.1
 done
 
-# Partitions, as mkosi.repart/ defines them: 1 BIOS boot, 2 ESP, 3 root.
+# Partitions, as this base's mkosi.repart/ defines them: 1 BIOS boot, 2 ESP, 3 root.
 mount "${loop}p3" "$mnt"
 mkdir -p "$mnt/boot/efi"
 mount "${loop}p2" "$mnt/boot/efi"

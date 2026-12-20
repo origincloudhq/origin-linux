@@ -55,8 +55,6 @@ jobs:
     uses: ./.github/workflows/image.yml
     with:
       image: ${{ matrix.image }}
-      flavor: ${{ matrix.flavor }}
-      version: ${{ matrix.version }}
       pins: true
 
   release:

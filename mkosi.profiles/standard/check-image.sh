@@ -1,9 +1,10 @@
 # shellcheck shell=bash
 # Build checks of the standard flavor. scripts/check-image.sh sources this
-# after its own checks, with the image's root file system mounted at $r, the
-# scripts directory in $here and its check function. The base's checks already
-# fail the build when a package of the flavor (mkosi.conf) is missing, or
-# anything beyond the package set is installed.
+# after the base's checks and its own, with the image's root file system
+# mounted at $r, the base in $base, the scripts directory in $here and its
+# check function. Its checks already fail the build when a package of the
+# flavor (mkosi.conf) is missing, or anything beyond the package set is
+# installed.
 # shellcheck disable=SC2154
 
 path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -50,7 +51,7 @@ flavor_units_enabled() {
             fi
         done < <(dpkg-query --admindir="$r/var/lib/dpkg" -L "$package" |
             grep -E '^(/usr)?/lib/systemd/(system|user)/[^/]+\.(service|socket|timer|path|mount|automount|swap|target)$')
-    done < <("$here/package-set.py" added "$r" standard)
+    done < <("$here/package-set.py" added "$r" "$base" standard)
     return "$found"
 }
 check "no unit of the flavor's packages enabled" flavor_units_enabled

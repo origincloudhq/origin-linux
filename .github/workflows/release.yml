@@ -19,8 +19,6 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       image: ${{ steps.tag.outputs.image }}
-      flavor: ${{ steps.tag.outputs.flavor }}
-      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Check that the tagged commit is on main
@@ -37,8 +35,6 @@ jobs:
     uses: ./.github/workflows/image.yml
     with:
       image: ${{ needs.resolve.outputs.image }}
-      flavor: ${{ needs.resolve.outputs.flavor }}
-      version: ${{ needs.resolve.outputs.version }}
 
   publish:
     needs: [resolve, image]

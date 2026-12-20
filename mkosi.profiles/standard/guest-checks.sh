@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks of the standard flavor in a booted instance, run as root by
-# scripts/boot-test.sh after scripts/guest-checks.sh: the flavor's tools are
+# scripts/boot-test.sh after the base's guest-checks.sh: the flavor's tools are
 # on the default user's PATH, dig resolves through the instance's resolver,
 # curl fetches over HTTPS, and ping works without root (on loopback: QEMU's
 # user networking doesn't pass ICMP, so no reply from outside is expected).

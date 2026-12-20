@@ -78,22 +78,38 @@ pages, and no locale besides `C.UTF-8` (built into the C library).
 
 ## How it is built and tested
 
-[mkosi](https://github.com/systemd/mkosi) builds the disk image from
-`mkosi.conf`, `mkosi.conf.d/`, `mkosi.repart/` (the partitions),
-`mkosi.extra/` (files copied into the image) and `mkosi.finalize.d/`.
+[mkosi](https://github.com/systemd/mkosi) builds each image from three layers
+of configuration:
+
+| Layer | Where | What goes there |
+|---|---|---|
+| Shared | `mkosi.conf`, `mkosi.conf.d/`, `mkosi.finalize.d/` | What every image has in common: distribution and release, the snapshot pin (`mkosi.conf.d/10-snapshot.conf`, so a snapshot update moves every image together), the tools tree, no docs and no recommends, the reproducibility settings, and the finalize steps that remove the build's identity. |
+| Base | `bases/<image>/` | One directory per base image, named as the image it builds: `bases/origin-linux-13-minimal/`. Its `mkosi.conf` (the output format, the boot setup, `Packages=`), `mkosi.extra/` (files copied into the image), `mkosi.repart/` (the partitions), `mkosi.finalize.d/` and `mkosi.postinst.d/`, and the steps of its build and tests (below). |
+| Flavor | `mkosi.profiles/<flavor>/` | What a flavor adds to the base its file `base` names ([Flavors](#flavors)). |
+
+`scripts/build.sh IMAGE` builds one image by its name: it runs mkosi with the
+image's base included (`--include=bases/<base>`) and its flavor as the
+profile. mkosi reads the base first, then the shared configuration, then the
+flavor; so the shared configuration sets nothing a base sets, and lists such
+as `Packages=` add up. Settings and files that every image needs go in the
+shared layer; anything only one base needs goes in that base's directory.
+
 `scripts/build.sh` then does what mkosi can't do inside its build:
 
-1. `scripts/finalize-disk.sh` runs `grub-cloud-amd64`'s installation on the
+1. The base's `finalize-disk.sh`, if it has one: for
+   `origin-linux-13-minimal`, it runs `grub-cloud-amd64`'s installation on the
    finished disk (GRUB for BIOS and UEFI, `update-grub`) and adds the
    unpartitioned tail.
 2. `scripts/check-image.sh` fails the build when the image ships one of the
-   bugs earlier Debian image builds shipped: the build host's resolver, a
-   machine-id, SSH host keys, a hostname, a password, no security updates, a
-   network renderer left to chance. It also checks the bootloader, the
-   partition layout, the enabled units, and the package set
-   (`scripts/package-set.py`): every declared package (`Packages=` of the base
-   and the flavor) is installed, and nothing else is, besides their
-   dependencies and Debian's essential packages.
+   bugs earlier Debian image builds shipped. It runs the base's checks first
+   (`bases/<base>/check-image.sh`, which also mounts the image): for
+   `origin-linux-13-minimal`, the partition layout, the bootloader, the
+   enabled units, no security updates, a network renderer left to chance.
+   Then the checks of every image: the build host's resolver, a machine-id,
+   SSH host keys, a hostname, a password, and the package set
+   (`scripts/package-set.py`): every declared package (`Packages=` of the
+   base and the flavor) is installed, and nothing else is, besides their
+   dependencies and Debian's essential packages. Then the flavor's.
 3. `scripts/sbom.py` writes the SPDX SBOM (every installed package with its
    version) from mkosi's manifest.
 4. `qemu-img` converts the disk to qcow2.
@@ -103,8 +119,9 @@ The same snapshot gives the same packages in the same versions, and
 times and the partition table repeatable.
 
 `scripts/boot-test.sh` boots the image in QEMU/KVM twice, with BIOS and with
-UEFI firmware, each from a NoCloud seed with a fresh SSH key, and checks in
-each instance (`scripts/guest-checks.sh`): SSH login as `debian`, cloud-init
+UEFI firmware, each from a NoCloud seed with a fresh SSH key, and runs its
+base's checks in each instance
+(`bases/origin-linux-13-minimal/guest-checks.sh`): SSH login as `debian`, cloud-init
 done, `systemctl is-system-running` = `running`, the root file system grown to
 the disk, a fresh machine-id (different in the two instances), the hostname resolving
 and `sudo` without warnings, a default
@@ -123,23 +140,46 @@ sudo apt-get install debian-archive-keyring qemu-utils qemu-system-x86 ovmf clou
 git clone https://github.com/systemd/mkosi /opt/mkosi  # mkosi 26 or newer
 git -C /opt/mkosi checkout v26
 
+scripts/images.py list   # every image: its name, base, flavor and version
+
 # origin-linux-13-minimal, the base:
-sudo env PATH=/opt/mkosi/bin:$PATH scripts/build.sh   # out/origin-linux-13-minimal/origin-linux-13-minimal.qcow2
+sudo env PATH=/opt/mkosi/bin:$PATH scripts/build.sh origin-linux-13-minimal   # out/origin-linux-13-minimal/origin-linux-13-minimal.qcow2
 scripts/boot-test.sh out/origin-linux-13-minimal/origin-linux-13-minimal.qcow2
 
 # origin-linux-13, the standard flavor:
-sudo env PATH=/opt/mkosi/bin:$PATH scripts/build.sh standard   # out/origin-linux-13/origin-linux-13.qcow2
-scripts/boot-test.sh out/origin-linux-13/origin-linux-13.qcow2 standard
+sudo env PATH=/opt/mkosi/bin:$PATH scripts/build.sh origin-linux-13   # out/origin-linux-13/origin-linux-13.qcow2
+scripts/boot-test.sh out/origin-linux-13/origin-linux-13.qcow2
 ```
+
+`scripts/boot-test.sh` takes the image's name from the file's name, or as a
+second argument.
 
 The build fetches packages from snapshot.debian.org and builds mkosi's tools
 tree (Debian trixie) on the first run. `scripts/update-snapshot.sh` moves the
 pin to the newest snapshot, or to the one given.
 
+## Bases
+
+A base image has its own package set, files, disk layout and boot path; a
+flavor can only add to a base. Today there is one base,
+`origin-linux-13-minimal`. To add a base `origin-linux-13-example`, create
+`bases/origin-linux-13-example/`:
+
+| Path | What it holds |
+|---|---|
+| `mkosi.conf` | The base's settings: `Format=`, `Bootable=`, `[Content]` `Packages=`, ... Not the shared ones. |
+| `mkosi.extra/`, `mkosi.repart/`, `mkosi.postinst.d/`, `mkosi.finalize.d/` | Its files, partitions and scripts, as mkosi reads them. Its finalize scripts run before the shared ones. |
+| `finalize-disk.sh` | Optional. Run by `scripts/build.sh` on the disk mkosi wrote (`origin-linux-13-minimal` installs GRUB there). |
+| `check-image.sh` | Its build checks, sourced first by `scripts/check-image.sh` with the image file in `$img`. It mounts the image's root file system read-only at `$r`, and defines `base_cleanup` to unmount it. |
+| `guest-checks.sh` | Checks in a booted instance, run as root by `scripts/boot-test.sh`. Prints `machine-id=...` and `kernel=...`. |
+
+The directory's name is the image's name, and `scripts/images.py list`,
+CI and the scheduled workflow pick it up from there.
+
 ## Flavors
 
-The base is one mkosi configuration. A flavor adds to it and produces its own
-image family: `standard` (`origin-linux-13`) and `kubernetes`. A flavor stays thin: an
+A flavor adds to a base and produces its own image family: `standard`
+(`origin-linux-13`) and `kubernetes`, both on `origin-linux-13-minimal`. A flavor stays thin: an
 image holds only what is identical on every machine of that flavor. Anything
 specific to one cluster or service instance arrives at boot (cloud-init or an
 agent). Nothing internal (hostnames, addresses, credentials) is ever in an
@@ -150,13 +190,14 @@ To add a flavor `example`, create the mkosi profile directory
 
 | Path | What it adds to the base |
 |---|---|
+| `base` | The base it is built on: one line, the name of a directory in `bases/`, such as `origin-linux-13-minimal`. |
 | `mkosi.conf` | Settings, e.g. `[Content]` `Packages=`. Lists add to the base's. |
 | `mkosi.extra/` | Files: configuration, systemd units, `/etc/sysctl.d/`, `/etc/modules-load.d/`, keyrings and APT sources for the image. |
 | `mkosi.sandbox/` | APT sources and keyrings used while building (e.g. `etc/apt/sources.list.d/`), when the flavor installs packages from outside Debian. |
 | `mkosi.postinst.d/`, `mkosi.finalize.d/` | Scripts, e.g. enabling units. They get `$ORIGIN_FLAVOR_VERSION`. |
 | `versions` | Optional. One version per line; each builds its own image. |
 | `image` | Optional, not with `versions`. The image name, when it isn't the flavor's name (see below). |
-| `check-image.sh` | Optional. Build checks of the flavor, sourced by `scripts/check-image.sh` (root file system at `$r`, version in `$version`, `scripts/` in `$here`). |
+| `check-image.sh` | Optional. Build checks of the flavor, sourced by `scripts/check-image.sh` after the base's and the shared ones (root file system at `$r`, base in `$base`, version in `$version`, `scripts/` in `$here`). |
 | `guest-checks.sh` | Optional. Checks in the booted instance, run as root by `scripts/boot-test.sh` after the base's. |
 | `update-lock.py` | Optional. Pins the versions of packages from outside Debian (e.g. in `versions.lock`); `scripts/update-pins.sh` runs it with the snapshot update. |
 | `test_*.py` | Optional. Unit tests of the flavor's scripts; CI runs them with `python3 -m unittest`. |
@@ -169,14 +210,17 @@ Per-user units are left as their packages set them; a flavor that installs a
 package enabling one disables it in `mkosi.extra/usr/lib/systemd/user-preset/`
 unless the flavor means to enable it.
 
-Image names (`scripts/images.py`): the base is `origin-linux-13-minimal`. A
+Image names (`scripts/images.py`): a base is named by its directory in
+`bases/` (`origin-linux-13-minimal`). A
 flavor without `versions` builds the image `example`; with versions `1.35`
 and `1.36` it builds `example-1-35` and `example-1-36`; with a file `image`,
 the name in it (`standard` builds `origin-linux-13`). Names are unique. Build
-one with `sudo scripts/build.sh example 1.35`, and boot-test it with
-`scripts/boot-test.sh out/example-1-35/example-1-35.qcow2 example`.
-`scripts/images.py list` shows all images; CI and the scheduled workflow build
-every one of them. The build checks apply to flavors too.
+one with `sudo scripts/build.sh example-1-35`, and boot-test it with
+`scripts/boot-test.sh out/example-1-35/example-1-35.qcow2`.
+`scripts/images.py list` shows all images with their base, flavor and version,
+and `scripts/images.py resolve example-1-35` one of them; CI and the scheduled
+workflow build every one of them. The build checks of its base apply to a
+flavor too.
 
 ### `standard`: `origin-linux-13`
 
@@ -307,8 +351,8 @@ The scheduled workflow runs daily: it moves every pin forward
 `update-lock.py`), builds every image from them, and releases an image when its
 package list differs from its last release (a Debian update, or a new patch
 release of Kubernetes or containerd), when its repository keyrings differ
-from its last release's, when the base (`origin-linux-13-minimal`) is
-released, which releases every image built on it, or when its last release is
+from its last release's, when its base (such as `origin-linux-13-minimal`) is
+released, which releases every image built on that base, or when its last release is
 30 days old. It first commits the new pins to `main` and tags that
 commit, so a tag always rebuilds what it released. The new pins travel between
 its jobs as a patch, which `scripts/apply-pins.sh` applies only if it changes

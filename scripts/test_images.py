@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of images.py's naming rule.
+"""Tests of images.py: the bases, the flavors on them, and the naming rule.
 
     python3 -m unittest discover -s scripts -p 'test_*.py'
 """
@@ -14,18 +14,39 @@ spec = importlib.util.spec_from_file_location("images", HERE / "images.py")
 images = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(images)
 
+MINIMAL = "origin-linux-13-minimal"
+CONTAINER = "origin-linux-13-container"
 
-class Profiles:
-    """A throwaway mkosi.profiles/ directory."""
 
-    def __init__(self) -> None:
+class Repo:
+    """A throwaway bases/ and mkosi.profiles/."""
+
+    def __init__(self, *bases: str) -> None:
         self._dir = tempfile.TemporaryDirectory()
-        self.path = Path(self._dir.name)
+        self.bases = Path(self._dir.name) / "bases"
+        self.profiles = Path(self._dir.name) / "mkosi.profiles"
+        self.profiles.mkdir()
+        for base in bases or (MINIMAL,):
+            (self.bases / base).mkdir(parents=True)
 
-    def flavor(self, flavor: str, **files: str) -> None:
-        (self.path / flavor).mkdir()
+    def flavor(self, flavor: str, base: str | None = MINIMAL, **files: str) -> None:
+        (self.profiles / flavor).mkdir()
+        if base is not None:
+            files["base"] = f"# the base\n{base}\n"
         for name, text in files.items():
-            (self.path / flavor / name).write_text(text)
+            (self.profiles / flavor / name).write_text(text)
+
+    def name(self, *args: str) -> str:
+        return images.name(*args, profiles=self.profiles)
+
+    def images(self) -> list[dict[str, str]]:
+        return images.images(self.profiles, self.bases)
+
+    def resolve(self, image: str) -> dict[str, str]:
+        return images.resolve(image, self.profiles, self.bases)
+
+    def resolve_tag(self, tag: str) -> dict[str, str]:
+        return images.resolve_tag(tag, self.profiles, self.bases)
 
     def cleanup(self) -> None:
         self._dir.cleanup()
@@ -33,98 +54,146 @@ class Profiles:
 
 class NameTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.profiles = Profiles()
-        self.addCleanup(self.profiles.cleanup)
-
-    def name(self, *args: str) -> str:
-        return images.name(*args, profiles=self.profiles.path)
-
-    def test_base(self) -> None:
-        self.assertEqual(self.name(), "origin-linux-13-minimal")
+        self.repo = Repo()
+        self.addCleanup(self.repo.cleanup)
 
     def test_derived_from_the_flavor(self) -> None:
-        self.profiles.flavor("example")
-        self.assertEqual(self.name("example"), "example")
+        self.repo.flavor("example")
+        self.assertEqual(self.repo.name("example"), "example")
 
     def test_derived_from_flavor_and_version(self) -> None:
-        self.profiles.flavor("kubernetes", versions="1.35\n")
-        self.assertEqual(self.name("kubernetes", "1.35"), "kubernetes-1-35")
+        self.repo.flavor("kubernetes", versions="1.35\n")
+        self.assertEqual(self.repo.name("kubernetes", "1.35"), "kubernetes-1-35")
 
     def test_set_in_image(self) -> None:
-        self.profiles.flavor("standard", image="# a comment\norigin-linux-13\n")
-        self.assertEqual(self.name("standard"), "origin-linux-13")
+        self.repo.flavor("standard", image="# a comment\norigin-linux-13\n")
+        self.assertEqual(self.repo.name("standard"), "origin-linux-13")
 
     def test_set_name_takes_no_version(self) -> None:
-        self.profiles.flavor("standard", image="origin-linux-13\n")
+        self.repo.flavor("standard", image="origin-linux-13\n")
         with self.assertRaises(SystemExit):
-            self.name("standard", "1")
+            self.repo.name("standard", "1")
 
     def test_image_and_versions_refused(self) -> None:
-        self.profiles.flavor("both", image="both\n", versions="1\n")
+        self.repo.flavor("both", image="both\n", versions="1\n")
         with self.assertRaises(SystemExit):
-            self.name("both", "1")
+            self.repo.name("both", "1")
 
     def test_image_with_one_name_only(self) -> None:
-        self.profiles.flavor("two", image="a\nb\n")
+        self.repo.flavor("two", image="a\nb\n")
         with self.assertRaises(SystemExit):
-            self.name("two")
+            self.repo.name("two")
 
     def test_invalid_name_refused(self) -> None:
-        self.profiles.flavor("bad", image="Origin Linux\n")
+        self.repo.flavor("bad", image="Origin Linux\n")
         with self.assertRaises(SystemExit):
-            self.name("bad")
+            self.repo.name("bad")
 
-    def test_version_needs_a_flavor(self) -> None:
+    def test_needs_a_flavor(self) -> None:
         with self.assertRaises(SystemExit):
-            self.name("", "1")
+            self.repo.name("")
+        with self.assertRaises(SystemExit):
+            self.repo.name("missing")
 
 
 class ImagesTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.profiles = Profiles()
-        self.addCleanup(self.profiles.cleanup)
+        self.repo = Repo(MINIMAL, CONTAINER)
+        self.addCleanup(self.repo.cleanup)
 
     def test_list(self) -> None:
-        self.profiles.flavor("kubernetes", versions="# minors\n1.35\n1.36\n")
-        self.profiles.flavor("standard", image="origin-linux-13\n")
+        self.repo.flavor("kubernetes", versions="# minors\n1.35\n1.36\n")
+        self.repo.flavor("standard", image="origin-linux-13\n")
+        self.repo.flavor("tools", base=CONTAINER)
         self.assertEqual(
-            images.images(self.profiles.path),
+            self.repo.images(),
             [
-                {"image": "origin-linux-13-minimal", "flavor": "", "version": ""},
-                {"image": "kubernetes-1-35", "flavor": "kubernetes", "version": "1.35"},
-                {"image": "kubernetes-1-36", "flavor": "kubernetes", "version": "1.36"},
-                {"image": "origin-linux-13", "flavor": "standard", "version": ""},
+                {"image": CONTAINER, "base": CONTAINER, "flavor": "", "version": ""},
+                {"image": MINIMAL, "base": MINIMAL, "flavor": "", "version": ""},
+                {"image": "kubernetes-1-35", "base": MINIMAL, "flavor": "kubernetes", "version": "1.35"},
+                {"image": "kubernetes-1-36", "base": MINIMAL, "flavor": "kubernetes", "version": "1.36"},
+                {"image": "origin-linux-13", "base": MINIMAL, "flavor": "standard", "version": ""},
+                {"image": "tools", "base": CONTAINER, "flavor": "tools", "version": ""},
             ],
         )
 
-    def test_duplicate_names_refused(self) -> None:
-        self.profiles.flavor("other", image="origin-linux-13-minimal\n")
+    def test_a_flavor_names_its_base(self) -> None:
+        self.repo.flavor("nobase", base=None)
         with self.assertRaises(SystemExit):
-            images.images(self.profiles.path)
+            self.repo.images()
+
+    def test_the_base_must_exist(self) -> None:
+        self.repo.flavor("other", base="origin-linux-12")
+        with self.assertRaises(SystemExit):
+            self.repo.images()
+
+    def test_one_base_per_flavor(self) -> None:
+        self.repo.flavor("two", base=f"{MINIMAL}\n{CONTAINER}")
+        with self.assertRaises(SystemExit):
+            self.repo.images()
+
+    def test_no_base_refused(self) -> None:
+        for base in (MINIMAL, CONTAINER):
+            (self.repo.bases / base).rmdir()
+        with self.assertRaises(SystemExit):
+            self.repo.images()
+
+    def test_invalid_base_name_refused(self) -> None:
+        (self.repo.bases / "Origin Linux").mkdir()
+        with self.assertRaises(SystemExit):
+            self.repo.images()
+
+    def test_duplicate_names_refused(self) -> None:
+        self.repo.flavor("other", image=f"{CONTAINER}\n")
+        with self.assertRaises(SystemExit):
+            self.repo.images()
+
+    def test_resolve(self) -> None:
+        self.repo.flavor("kubernetes", versions="1.35\n")
+        self.repo.flavor("tools", base=CONTAINER)
+        self.assertEqual(
+            self.repo.resolve(CONTAINER),
+            {"image": CONTAINER, "base": CONTAINER, "flavor": "", "version": ""},
+        )
+        self.assertEqual(
+            self.repo.resolve("kubernetes-1-35"),
+            {"image": "kubernetes-1-35", "base": MINIMAL, "flavor": "kubernetes", "version": "1.35"},
+        )
+        self.assertEqual(self.repo.resolve("tools")["base"], CONTAINER)
+        with self.assertRaises(SystemExit):
+            self.repo.resolve("kubernetes-1-34")
 
     def test_resolve_tag(self) -> None:
-        self.profiles.flavor("standard", image="origin-linux-13\n")
-        resolve = lambda tag: images.resolve_tag(tag, self.profiles.path)  # noqa: E731
+        self.repo.flavor("standard", image="origin-linux-13\n")
         self.assertEqual(
-            resolve("origin-linux-13-minimal-20261217"),
-            {"image": "origin-linux-13-minimal", "flavor": "", "version": "", "date": "20261217"},
+            self.repo.resolve_tag(f"{MINIMAL}-20261217"),
+            {"image": MINIMAL, "base": MINIMAL, "flavor": "", "version": "", "date": "20261217"},
         )
         self.assertEqual(
-            resolve("origin-linux-13-20261217.1"),
-            {"image": "origin-linux-13", "flavor": "standard", "version": "", "date": "20261217.1"},
+            self.repo.resolve_tag(f"{CONTAINER}-20261217"),
+            {"image": CONTAINER, "base": CONTAINER, "flavor": "", "version": "", "date": "20261217"},
+        )
+        self.assertEqual(
+            self.repo.resolve_tag("origin-linux-13-20261217.1"),
+            {"image": "origin-linux-13", "base": MINIMAL, "flavor": "standard", "version": "", "date": "20261217.1"},
         )
         with self.assertRaises(SystemExit):
-            resolve("origin-linux-12-20261217")
+            self.repo.resolve_tag("origin-linux-12-20261217")
+        with self.assertRaises(SystemExit):
+            self.repo.resolve_tag("origin-linux-13")
 
 
 class RepositoryTest(unittest.TestCase):
     """The images this repository builds today."""
 
     def test_list(self) -> None:
-        names = [entry["image"] for entry in images.images()]
-        self.assertEqual(names[0], "origin-linux-13-minimal")
-        self.assertIn("origin-linux-13", names)
+        listed = images.images()
+        self.assertEqual(listed[0], {"image": MINIMAL, "base": MINIMAL, "flavor": "", "version": ""})
+        self.assertIn({"image": "origin-linux-13", "base": MINIMAL, "flavor": "standard", "version": ""}, listed)
         self.assertEqual(images.name("standard"), "origin-linux-13")
+        for entry in listed:
+            self.assertEqual(images.resolve(entry["image"]), entry)
+            self.assertEqual(images.resolve_tag(entry["image"] + "-20261217"), {**entry, "date": "20261217"})
 
 
 if __name__ == "__main__":

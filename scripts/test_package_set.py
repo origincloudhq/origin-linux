@@ -16,9 +16,22 @@ spec = importlib.util.spec_from_file_location("package_set", HERE / "package-set
 package_set = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(package_set)
 
-BASE_CONF = """\
+SHARED_CONF = """\
 [Content]
 WithDocs=no
+"""
+
+OTHER_BASE_CONF = """\
+[Content]
+Packages=
+        other
+"""
+
+BASE_CONF = """\
+[Output]
+Format=disk
+
+[Content]
 Packages=
         # A comment.
         app
@@ -48,8 +61,12 @@ class PackageSetTest(unittest.TestCase):
         self.repo = Path(tmp.name) / "repo"
         self.root = Path(tmp.name) / "root"
         (self.repo / "mkosi.conf.d").mkdir(parents=True)
-        (self.repo / "mkosi.conf").write_text(BASE_CONF)
+        (self.repo / "mkosi.conf").write_text(SHARED_CONF)
         (self.repo / "mkosi.conf.d/10-snapshot.conf").write_text("[Distribution]\nSnapshot=1\n")
+        (self.repo / "bases/base/mkosi.conf.d").mkdir(parents=True)
+        (self.repo / "bases/base/mkosi.conf").write_text(BASE_CONF)
+        (self.repo / "bases/other").mkdir()
+        (self.repo / "bases/other/mkosi.conf").write_text(OTHER_BASE_CONF)
         profile = self.repo / "mkosi.profiles/flavor"
         profile.mkdir(parents=True)
         (profile / "mkosi.conf").write_text(FLAVOR_CONF)
@@ -76,14 +93,21 @@ class PackageSetTest(unittest.TestCase):
     def check(self, flavor: str = "") -> tuple[bool, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            ok = package_set.check(self.root, flavor, self.repo)
+            ok = package_set.check(self.root, "base", flavor, self.repo)
         return ok, out.getvalue()
 
     def test_declared(self) -> None:
-        self.assertEqual(package_set.declared("", self.repo), {"app", "lib-shared"})
+        self.assertEqual(package_set.declared("base", "", self.repo), {"app", "lib-shared"})
         self.assertEqual(
-            package_set.declared("flavor", self.repo), {"app", "lib-shared", "tool", "outside"}
+            package_set.declared("base", "flavor", self.repo), {"app", "lib-shared", "tool", "outside"}
         )
+        self.assertEqual(package_set.declared("other", "", self.repo), {"other"})
+        (self.repo / "bases/base/mkosi.conf.d/20-more.conf").write_text("[Content]\nPackages=more\n")
+        self.assertEqual(package_set.declared("base", "", self.repo), {"app", "lib-shared", "more"})
+        with self.assertRaises(SystemExit):
+            package_set.declared("", "", self.repo)
+        with self.assertRaises(SystemExit):
+            package_set.declared("missing", "", self.repo)
 
     def test_base_passes(self) -> None:
         self.install(*self.base)
@@ -115,7 +139,7 @@ class PackageSetTest(unittest.TestCase):
     def test_added(self) -> None:
         self.install(*self.base, *self.flavor)
         self.assertEqual(
-            package_set.added(self.root, "flavor", self.repo), ["lib-tool", "outside", "tool"]
+            package_set.added(self.root, "base", "flavor", self.repo), ["lib-tool", "outside", "tool"]
         )
 
     def test_relation_names(self) -> None:

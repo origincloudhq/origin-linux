@@ -3,10 +3,10 @@
 # they changed: an image is released when its package list differs from its
 # last release (a Debian update, or a new patch release of a flavor's
 # packages), when its repository keyrings (mkosi.extra/usr/share/keyrings/ of
-# its flavor, or of the base) differ from its last release's (a key re-signed
+# its flavor, or of its base) differ from its last release's (a key re-signed
 # with a new expiry date: nodes get it only from a new image), or when its
-# last release is 30 days old (or there is none). When the base image is
-# released, every flavor image is released with it.
+# last release is 30 days old (or there is none). When a base image is
+# released, every image built on that base is released with it.
 #
 #   scripts/scheduled-release.sh DIR
 #
@@ -36,7 +36,12 @@ release=()
 for image_dir in "$dir"/*/; do
     image=$(basename "$image_dir")
     flavor=$(jq -r --arg image "$image" '.[] | select(.image == $image) | .flavor' <<<"$images")
-    keyrings=${flavor:+mkosi.profiles/$flavor/}mkosi.extra/usr/share/keyrings
+    base=$(jq -r --arg image "$image" '.[] | select(.image == $image) | .base' <<<"$images")
+    if [ -n "$flavor" ]; then
+        keyrings=mkosi.profiles/$flavor/mkosi.extra/usr/share/keyrings
+    else
+        keyrings=bases/$base/mkosi.extra/usr/share/keyrings
+    fi
     last=$(gh release list --limit 1000 --json tagName,createdAt \
         --jq "map(select(.tagName | test(\"^${image}-[0-9]{8}(\\\\.[0-9]+)?\$\"))) | sort_by(.createdAt) | last | select(. != null) | \"\(.tagName) \(.createdAt)\"")
     if [ -z "$last" ]; then
@@ -74,14 +79,23 @@ if [ ${#release[@]} = 0 ]; then
     exit 0
 fi
 
-base=$(scripts/images.py name)
-if [[ " ${release[*]} " == *" $base "* ]]; then
-    release=()
+# A released base releases every image built on it that was built here.
+for base in $(jq -r '.[] | select(.flavor == "") | .image' <<<"$images"); do
+    if [[ " ${release[*]} " != *" $base "* ]]; then
+        continue
+    fi
+    on_base=()
     for image_dir in "$dir"/*/; do
-        release+=("$(basename "$image_dir")")
+        image=$(basename "$image_dir")
+        if [ "$(jq -r --arg image "$image" '.[] | select(.image == $image) | .base' <<<"$images")" = "$base" ]; then
+            on_base+=("$image")
+            if [[ " ${release[*]} " != *" $image "* ]]; then
+                release+=("$image")
+            fi
+        fi
     done
-    echo "$base is released, and with it every image built on it: ${release[*]}"
-fi
+    echo "$base is released, and with it every image built on it: ${on_base[*]}"
+done
 
 # Commit the pins to main, unless main moved while the images were built:
 # then the commit would not be what was built, and tomorrow's run retries.

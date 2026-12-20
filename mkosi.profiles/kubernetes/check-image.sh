@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Build checks of the kubernetes flavor. scripts/check-image.sh sources this
-# after its own checks, with the image's root file system mounted at $r, the
-# minor version in $version and its check function.
+# after the base's checks and its own, with the image's root file system
+# mounted at $r, the minor version in $version and its check function.
 # shellcheck disable=SC2154
 
 kubelet_version=$(dpkg-query --admindir="$r/var/lib/dpkg" -W -f '${Version}' kubelet 2>/dev/null)
