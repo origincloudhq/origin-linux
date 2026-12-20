@@ -17,6 +17,7 @@ jobs:
       - name: shellcheck
         run: |
           shellcheck --severity=warning scripts/*.sh mkosi.finalize.d/* \
+            bases/*/*.sh bases/*/mkosi.*.d/* \
             mkosi.profiles/*/*.sh mkosi.profiles/*/mkosi.*.d/*
       - name: python
         run: python3 -m py_compile scripts/*.py mkosi.profiles/*/*.py
@@ -47,5 +48,3 @@ jobs:
     uses: ./.github/workflows/image.yml
     with:
       image: ${{ matrix.image }}
-      flavor: ${{ matrix.flavor }}
-      version: ${{ matrix.version }}

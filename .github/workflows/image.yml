@@ -7,14 +7,9 @@ on:
   workflow_call:
     inputs:
       image:
+        description: The image's name (scripts/images.py list), a base or a flavor's.
         type: string
         required: true
-      flavor:
-        type: string
-        default: ""
-      version:
-        type: string
-        default: ""
       pins:
         description: >-
           Build from the pins in the artifact "pins" of this run (a patch from
@@ -67,15 +62,13 @@ jobs:
 
       - name: Build
         env:
-          FLAVOR: ${{ inputs.flavor }}
-          VERSION: ${{ inputs.version }}
-        run: sudo --preserve-env=PATH scripts/build.sh "$FLAVOR" "$VERSION"
+          IMAGE: ${{ inputs.image }}
+        run: sudo --preserve-env=PATH scripts/build.sh "$IMAGE"
 
       - name: Boot test
         env:
           IMAGE: ${{ inputs.image }}
-          FLAVOR: ${{ inputs.flavor }}
-        run: scripts/boot-test.sh "out/$IMAGE/$IMAGE.qcow2" "$FLAVOR"
+        run: scripts/boot-test.sh "out/$IMAGE/$IMAGE.qcow2" "$IMAGE"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

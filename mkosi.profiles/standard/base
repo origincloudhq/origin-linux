@@ -1,0 +1,2 @@
+# The base this flavor is built on: a directory in bases/ (scripts/images.py).
+origin-linux-13-minimal

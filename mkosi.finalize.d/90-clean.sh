@@ -1,19 +1,14 @@
 #!/bin/bash
-# Last step of the mkosi build: remove what mkosi or the package installs left
-# behind, and every trace of the build's identity. scripts/check-image.sh
-# fails the build if any of it comes back.
+# Last step of the mkosi build of every image: remove what mkosi or the
+# package installs left behind, and every trace of the build's identity.
+# scripts/check-image.sh fails the build if any of it comes back. A base's own
+# steps are in bases/<image>/mkosi.finalize.d/.
 set -euo pipefail
 
 root="${BUILDROOT:?}"
 
 # Translations: no locale besides C.UTF-8, which is built into libc.
 find "$root/usr/share/locale" -mindepth 1 -maxdepth 1 ! -name locale.alias -exec rm -rf {} +
-
-# mkosi's boot layout, which this image doesn't use (it boots like Debian:
-# GRUB, ESP mounted at /boot/efi).
-rm -rf "$root/efi" "$root/boot/loader"
-if [ -L "$root/init" ]; then rm -f "$root/init"; fi
-mkdir -p "$root/boot/efi"
 
 # APT: only the sources in mkosi.extra/, no lists or caches from the build.
 rm -f "$root/etc/apt/sources.list" "$root/etc/apt/sources.list.d/trixie.sources"

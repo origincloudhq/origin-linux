@@ -1,20 +1,32 @@
 #!/bin/bash
 # Boot test: boot an image twice in QEMU/KVM with a NoCloud seed, once with
 # BIOS and once with UEFI firmware, each on its own 8 GiB copy-on-write disk,
-# and run scripts/guest-checks.sh in each instance over SSH as the default
-# user, then the flavor's mkosi.profiles/<flavor>/guest-checks.sh if it has
-# one. The two instances must get different machine-ids. Time from power-on
-# to SSH is measured and reported (and added to $GITHUB_STEP_SUMMARY).
+# and run its base's bases/<base>/guest-checks.sh in each instance over SSH as
+# the default user, then the flavor's mkosi.profiles/<flavor>/guest-checks.sh
+# if it has one. The two instances must get different machine-ids. Time from
+# power-on to SSH is measured and reported (and added to $GITHUB_STEP_SUMMARY).
 #
-#   scripts/boot-test.sh IMAGE.qcow2 [FLAVOR]
+#   scripts/boot-test.sh IMAGE.qcow2 [IMAGE]
+#
+# IMAGE is the image's name (scripts/images.py), by default the file's name
+# without .qcow2, as scripts/build.sh writes it. Its base's guest-checks.sh
+# prints "machine-id=..." and "kernel=..." for this script.
 #
 # Needs /dev/kvm, qemu-system-x86_64, qemu-img, OVMF, cloud-localds
 # (cloud-image-utils) and an SSH client.
 set -euo pipefail
 
 img=$(realpath "$1")
-flavor=${2:-}
+image=${2:-$(basename "$img" .qcow2)}
 here=$(cd "$(dirname "$0")" && pwd)
+resolved=$("$here/images.py" resolve "$image")
+base=$(sed -n 's/^base=//p' <<<"$resolved")
+flavor=$(sed -n 's/^flavor=//p' <<<"$resolved")
+base_checks=$here/../bases/$base/guest-checks.sh
+if ! [ -f "$base_checks" ]; then
+    echo "the base $base has no guest-checks.sh" >&2
+    exit 1
+fi
 flavor_checks=
 if [ -n "$flavor" ] && [ -f "$here/../mkosi.profiles/$flavor/guest-checks.sh" ]; then
     flavor_checks=$here/../mkosi.profiles/$flavor/guest-checks.sh
@@ -124,7 +136,7 @@ boot() {
     fi
 
     local out
-    if out=$("${ssh[@]}" sudo bash -s <"$here/guest-checks.sh"); then
+    if out=$("${ssh[@]}" sudo bash -s <"$base_checks"); then
         echo "$out"
     else
         echo "$out"
@@ -157,7 +169,7 @@ elif [ -n "${machine_ids[bios]:-}" ] && [ -n "${machine_ids[uefi]:-}" ]; then
     echo "ok    the two instances have different machine-ids"
 fi
 
-summary="### Boot test: $(basename "$img")
+summary="### Boot test: $image ($(basename "$img"))
 
 | Firmware | Power-on to SSH | Kernel |
 |---|---|---|

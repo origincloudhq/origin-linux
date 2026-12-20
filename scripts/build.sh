@@ -1,8 +1,12 @@
 #!/bin/bash
-# Build one image: the base (no arguments), or a flavor and one of its
-# versions.
+# Build one image, a base or a flavor (version) on its base, by its name
+# (scripts/images.py list shows them all).
 #
-#   sudo scripts/build.sh [FLAVOR [VERSION]]
+#   sudo scripts/build.sh IMAGE
+#
+# mkosi reads the base's bases/<base>/ first, then the shared mkosi.conf and
+# mkosi.conf.d/, then the flavor's mkosi.profiles/<flavor>/. The base's
+# finalize-disk.sh, if it has one, then runs on the disk mkosi wrote.
 #
 # Writes out/<image>/: <image>.qcow2, <image>.spdx.json (SBOM), and the raw
 # disk and mkosi's manifest it was made from. Needs root (mkosi, loop devices),
@@ -16,12 +20,18 @@ if [ "$(id -u)" != 0 ]; then
     exit 1
 fi
 
-flavor=${1:-}
-version=${2:-}
-image=$(scripts/images.py name "$flavor" "$version")
+if [ $# != 1 ]; then
+    echo "usage: build.sh IMAGE (scripts/images.py list shows the images)" >&2
+    exit 1
+fi
+image=$1
+resolved=$(scripts/images.py resolve "$image")
+base=$(sed -n 's/^base=//p' <<<"$resolved")
+flavor=$(sed -n 's/^flavor=//p' <<<"$resolved")
+version=$(sed -n 's/^version=//p' <<<"$resolved")
 out=${ORIGIN_OUT:-out}/$image
 
-args=(--force --image-id="$image" --output-directory="$out")
+args=(--force --include="bases/$base" --image-id="$image" --output-directory="$out")
 if [ -n "$flavor" ]; then
     args+=(--profile="$flavor")
 fi
@@ -36,11 +46,13 @@ echo "::endgroup::"
 
 raw=$out/$image.raw
 
-echo "::group::Install the bootloader"
-scripts/finalize-disk.sh "$raw"
-echo "::endgroup::"
+if [ -f "bases/$base/finalize-disk.sh" ]; then
+    echo "::group::Finalize the disk of $base"
+    "bases/$base/finalize-disk.sh" "$raw"
+    echo "::endgroup::"
+fi
 
-scripts/check-image.sh "$raw" "$flavor" "$version"
+scripts/check-image.sh "$raw" "$image"
 
 epoch=$(sed -n 's/^SourceDateEpoch=//p' mkosi.conf.d/10-snapshot.conf)
 snapshot=$(sed -n 's/^Snapshot=//p' mkosi.conf.d/10-snapshot.conf)

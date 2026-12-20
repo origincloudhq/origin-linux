@@ -9,7 +9,7 @@
 # Debian mirror.
 set -euo pipefail
 
-minor=${ORIGIN_FLAVOR_VERSION:?build the kubernetes flavor with a version: scripts/build.sh kubernetes 1.36}
+minor=${ORIGIN_FLAVOR_VERSION:?build the kubernetes flavor with a version: scripts/build.sh kubernetes-1-36}
 profile=$SRCDIR/mkosi.profiles/kubernetes
 
 if ! [[ $minor =~ ^1\.[0-9]+$ ]]; then

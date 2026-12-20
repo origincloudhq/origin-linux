@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """The package set of an image, against what is installed in it.
 
-    package-set.py check ROOT [FLAVOR]
+    package-set.py check ROOT BASE [FLAVOR]
         Fail when a declared package isn't installed in the root file system
         ROOT, or when a package is installed there that is neither declared,
         nor essential, nor a dependency of an installed package that is
         reached that way. Prints what it finds.
-    package-set.py added ROOT FLAVOR
+    package-set.py added ROOT BASE FLAVOR
         The installed packages the flavor brings: reached from the flavor's
         declared packages, not from the base's. One per line, sorted.
 
-The declared packages are the `Packages=` of mkosi.conf and mkosi.conf.d/,
-plus, for a flavor, those of mkosi.profiles/<flavor>/mkosi.conf and the
-packages its sbom-origins names (those it installs from outside Debian).
+The declared packages are the `Packages=` of mkosi.conf and mkosi.conf.d/
+(shared by every image), of the base's bases/<base>/mkosi.conf and
+mkosi.conf.d/, plus, for a flavor, those of mkosi.profiles/<flavor>/mkosi.conf
+and mkosi.conf.d/ and the packages its sbom-origins names (those it installs
+from outside Debian).
 ROOT's dpkg database (var/lib/dpkg/status) says what is installed and what
 depends on what: Depends and Pre-Depends, with every installed alternative of
 "a | b" and every installed package that Provides a virtual name. Recommends
@@ -60,14 +62,22 @@ def sbom_origin_packages(path: Path) -> list[str]:
     return packages
 
 
-def declared(flavor: str = "", repo: Path = ROOT) -> set[str]:
-    """The packages the base, or the base and a flavor, declare."""
-    paths = [repo / "mkosi.conf", *sorted((repo / "mkosi.conf.d").glob("*.conf"))]
+def conf_paths(directory: Path) -> list[Path]:
+    """An mkosi configuration directory's mkosi.conf and mkosi.conf.d/*.conf."""
+    return [directory / "mkosi.conf", *sorted((directory / "mkosi.conf.d").glob("*.conf"))]
+
+
+def declared(base: str, flavor: str = "", repo: Path = ROOT) -> set[str]:
+    """The packages a base, or a base and a flavor, declare."""
+    base_dir = repo / "bases" / base
+    if not base or not base_dir.is_dir():
+        sys.exit(f"no base {base!r}")
+    paths = conf_paths(base_dir) + conf_paths(repo)
     if flavor:
         profile = repo / "mkosi.profiles" / flavor
         if not profile.is_dir():
             sys.exit(f"no flavor {flavor!r}")
-        paths += [profile / "mkosi.conf", *sorted((profile / "mkosi.conf.d").glob("*.conf"))]
+        paths += conf_paths(profile)
     packages = set()
     for path in paths:
         if path.exists():
@@ -138,9 +148,9 @@ def essential(installed: dict[str, dict[str, str]]) -> set[str]:
     return {p for p, fields in installed.items() if fields.get("Essential") == "yes"}
 
 
-def check(root: Path, flavor: str = "", repo: Path = ROOT) -> bool:
+def check(root: Path, base: str, flavor: str = "", repo: Path = ROOT) -> bool:
     installed = read_status(root)
-    wanted = declared(flavor, repo)
+    wanted = declared(base, flavor, repo)
     missing = sorted(wanted - installed.keys())
     extra = sorted(installed.keys() - reached(wanted | essential(installed), installed))
     for package in missing:
@@ -151,19 +161,19 @@ def check(root: Path, flavor: str = "", repo: Path = ROOT) -> bool:
     return not missing and not extra
 
 
-def added(root: Path, flavor: str, repo: Path = ROOT) -> list[str]:
+def added(root: Path, base: str, flavor: str, repo: Path = ROOT) -> list[str]:
     installed = read_status(root)
     roots = essential(installed)
-    base = reached(declared("", repo) | roots, installed)
-    with_flavor = reached(declared(flavor, repo) | roots, installed)
-    return sorted(with_flavor - base)
+    without = reached(declared(base, "", repo) | roots, installed)
+    with_flavor = reached(declared(base, flavor, repo) | roots, installed)
+    return sorted(with_flavor - without)
 
 
 def main(argv: list[str]) -> None:
-    if len(argv) in (2, 3) and argv[0] == "check":
-        sys.exit(0 if check(Path(argv[1]), argv[2] if len(argv) == 3 else "") else 1)
-    elif len(argv) == 3 and argv[0] == "added":
-        for package in added(Path(argv[1]), argv[2]):
+    if len(argv) in (3, 4) and argv[0] == "check":
+        sys.exit(0 if check(Path(argv[1]), *argv[2:]) else 1)
+    elif len(argv) == 4 and argv[0] == "added":
+        for package in added(Path(argv[1]), argv[2], argv[3]):
             print(package)
     else:
         sys.exit(__doc__)

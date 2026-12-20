@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks of the kubernetes flavor in a booted instance, run as root by
-# scripts/boot-test.sh after scripts/guest-checks.sh: the node as it boots
+# scripts/boot-test.sh after the base's guest-checks.sh: the node as it boots
 # (containerd running, the kubelet enabled but waiting for a join), then
 # `kubeadm init` for the image's own Kubernetes version with no ignored
 # preflight checks, the API server's /readyz, and `kubeadm reset`. Needs

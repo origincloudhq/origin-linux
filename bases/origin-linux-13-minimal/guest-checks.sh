@@ -1,7 +1,8 @@
 #!/bin/bash
-# Checks run inside a booted instance by scripts/boot-test.sh, as root.
-# Prints one line per check and "machine-id=..." for the caller; exits
-# non-zero if a check failed.
+# Checks of the base origin-linux-13-minimal, run inside a booted instance of
+# every image on it by scripts/boot-test.sh, as root, before the flavor's.
+# Prints one line per check, and "machine-id=..." and "kernel=..." for the
+# caller; exits non-zero if a check failed.
 set -uo pipefail
 
 failed=0

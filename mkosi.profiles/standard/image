@@ -1,3 +1,3 @@
 # The standard flavor is the image people pick by default, so it carries the
-# plain name; the base is origin-linux-13-minimal (scripts/images.py).
+# plain name; it is built on the base origin-linux-13-minimal (`base`).
 origin-linux-13
