@@ -112,6 +112,26 @@ class NoShell(unittest.TestCase):
         self.assertEqual((root / "etc/shadow").read_text(), "root:!*:1:0:99999:7:::\n")
         self.assertNotIn("/bin/sh", (root / "etc/shells").read_text())
 
+    def test_diversions_of_removed_packages_go(self):
+        root = self.root
+        # dash diverts a file (its own copy stays where it is); kmod, which
+        # stays, diverts another.
+        (root / "usr/bin/cpio.kept-aside").write_text("another package's cpio")
+        (root / "var/lib/dpkg/diversions").write_text(
+            "/usr/bin/cpio\n/usr/bin/cpio.kept-aside\ndash\n"
+            "/lib/libgone.so\n/lib/libgone.so.usr-is-merged\ndash\n"
+            "/usr/bin/kmod.old\n/usr/bin/kmod.old.diverted\nkmod\n"
+        )
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            (root / "var/lib/dpkg/diversions").read_text(),
+            "/usr/bin/kmod.old\n/usr/bin/kmod.old.diverted\nkmod\n",
+        )
+        # The file moved aside goes back to its name; cpio itself was taken out.
+        self.assertFalse((root / "usr/bin/cpio.kept-aside").exists())
+        self.assertEqual((root / "usr/bin/cpio").read_text(), "another package's cpio")
+
     def test_locks_an_existing_root_entry(self):
         (self.root / "etc/shadow").write_text("root:*:20000:0:99999:7:::\nsync:*:20000:0:99999:7:::\n")
         result = self.run_script()

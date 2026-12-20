@@ -134,11 +134,22 @@ def main() -> None:
     if missing:
         sys.exit(f"declared, not installed: {sorted(missing)}")
 
-    diversions = (dpkg / "diversions").read_text().splitlines() if (dpkg / "diversions").exists() else []
-    for i in range(0, len(diversions) - 2, 3):
-        path, _, owner = diversions[i : i + 3]
+    # dpkg's diversions: path, where another package's file at path goes
+    # instead, and the package that diverts it. A diversion of a package
+    # that is taken out goes with it, as `dpkg-divert --remove --rename`
+    # would: the file at the diverted name, if any, moves back to path once
+    # the package's own files are gone (below). Debian's 64-bit time_t
+    # transition left such diversions in libraries (libreadline8t64).
+    lines = (dpkg / "diversions").read_text().splitlines() if (dpkg / "diversions").exists() else []
+    kept_diversions: list[str] = []
+    undivert: list[tuple[str, str]] = []
+    for i in range(0, len(lines) - 2, 3):
+        path, diverted_to, owner = lines[i : i + 3]
         if owner in remove:
-            sys.exit(f"{owner}, which is taken out, diverts {path}: not handled")
+            undivert.append((path, diverted_to))
+        else:
+            kept_diversions += [path, diverted_to, owner]
+    diversions = set(kept_diversions[0::3]) | set(kept_diversions[1::3])
 
     kept_paths: set[str] = set()
     for package in keep:
@@ -161,6 +172,16 @@ def main() -> None:
         for info in (dpkg / "info").iterdir():
             if own.fullmatch(info.name):
                 info.unlink()
+
+    for path, diverted_to in undivert:
+        moved = root / diverted_to.lstrip("/")
+        if moved.is_symlink() or moved.exists():
+            target = root / path.lstrip("/")
+            if target.is_symlink() or target.exists():
+                sys.exit(f"{diverted_to} would go back to {path}, which is still there")
+            moved.rename(target)
+    if undivert:
+        (dpkg / "diversions").write_text("".join(f"{line}\n" for line in kept_diversions))
 
     for path in sorted(directories, key=lambda p: p.count("/"), reverse=True):
         full = root / path.lstrip("/")
