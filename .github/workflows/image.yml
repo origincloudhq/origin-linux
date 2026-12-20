@@ -1,6 +1,8 @@
 # Build one image, run the build checks and the boot test, and upload the
-# image and its SBOM as the artifact "image-<image>". Called by the other
-# workflows.
+# image and its SBOM (and its root hash, for an image with a verity root) as
+# the artifact "image-<image>". Called by the other workflows; CI also builds
+# an image with a verity root a second time (rebuild: no boot test, only the
+# root hash uploaded, as "rebuild-<image>") to compare the two.
 name: image
 
 on:
@@ -16,6 +18,12 @@ on:
           scripts/update-pins.sh) instead of the committed ones.
         type: boolean
         default: false
+      rebuild:
+        description: >-
+          A second build to compare with the first: no boot test, and only the
+          root hash is uploaded, as the artifact "rebuild-<image>".
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,7 +34,7 @@ env:
 
 jobs:
   build:
-    name: ${{ inputs.image }}
+    name: ${{ inputs.rebuild && 'rebuild ' || '' }}${{ inputs.image }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -36,7 +44,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debian-archive-keyring cloud-image-utils ovmf qemu-system-x86 qemu-utils
+            debian-archive-keyring cloud-image-utils cryptsetup-bin ovmf qemu-system-x86 \
+            qemu-utils zstd
           git init --quiet /opt/mkosi
           git -C /opt/mkosi fetch --quiet --depth 1 "$MKOSI_REPOSITORY" "$MKOSI_COMMIT"
           git -C /opt/mkosi checkout --quiet FETCH_HEAD
@@ -66,16 +75,27 @@ jobs:
         run: sudo --preserve-env=PATH scripts/build.sh "$IMAGE"
 
       - name: Boot test
+        if: ${{ !inputs.rebuild }}
         env:
           IMAGE: ${{ inputs.image }}
         run: scripts/boot-test.sh "out/$IMAGE/$IMAGE.qcow2" "$IMAGE"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !inputs.rebuild }}
         with:
           name: image-${{ inputs.image }}
           path: |
             out/${{ inputs.image }}/${{ inputs.image }}.qcow2
             out/${{ inputs.image }}/${{ inputs.image }}.spdx.json
+            out/${{ inputs.image }}/${{ inputs.image }}.roothash
             mkosi.conf.d/10-snapshot.conf
           if-no-files-found: error
           compression-level: 0
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ inputs.rebuild }}
+        with:
+          name: rebuild-${{ inputs.image }}
+          path: out/${{ inputs.image }}/${{ inputs.image }}.roothash
+          if-no-files-found: error
+          retention-days: 7

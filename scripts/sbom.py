@@ -2,12 +2,13 @@
 """SPDX SBOM of an image: its installed packages and their versions.
 
     sbom.py generate --name IMAGE --snapshot SNAPSHOT --epoch EPOCH
-                     [--origins FILE] MANIFEST
+                     [--origins FILE] MANIFEST...
         Write an SPDX 2.3 JSON document to stdout, made from mkosi's JSON
-        manifest. The output depends only on its inputs: the same package set
-        gives the same document. Packages are Debian's, except those named in
-        the origins file (a flavor's sbom-origins: "<package> <purl
-        namespace> <supplier>" per line).
+        manifests: the image's, and its initrd's if the base builds its own
+        (the packages of both, each once). The output depends only on its
+        inputs: the same package set gives the same document. Packages are
+        Debian's, except those named in the origins file (a flavor's
+        sbom-origins: "<package> <purl namespace> <supplier>" per line).
     sbom.py packages SBOM
         Print "name version architecture" per package of an SBOM, sorted;
         the scheduled workflow compares releases by this list.
@@ -51,13 +52,14 @@ def read_origins(path: str | None) -> dict[str, tuple[str, str]]:
 
 
 def generate(args: argparse.Namespace) -> None:
-    with open(args.manifest) as f:
-        manifest = json.load(f)
+    found = {}
+    for path in args.manifest:
+        with open(path) as f:
+            for p in json.load(f)["packages"]:
+                if p["type"] == "deb":
+                    found[(p["name"], p["version"], p["architecture"])] = p
     origins = read_origins(args.origins)
-    packages = sorted(
-        (p for p in manifest["packages"] if p["type"] == "deb"),
-        key=lambda p: (p["name"], p["architecture"]),
-    )
+    packages = sorted(found.values(), key=lambda p: (p["name"], p["architecture"], p["version"]))
     package_list = "".join(f"{p['name']} {p['version']} {p['architecture']}\n" for p in packages)
     digest = hashlib.sha256(package_list.encode()).hexdigest()
     created = datetime.datetime.fromtimestamp(args.epoch, datetime.timezone.utc)
@@ -141,7 +143,7 @@ def main() -> None:
     gen.add_argument("--snapshot", required=True)
     gen.add_argument("--epoch", type=int, required=True)
     gen.add_argument("--origins")
-    gen.add_argument("manifest")
+    gen.add_argument("manifest", nargs="+")
     gen.set_defaults(func=generate)
     pkgs = sub.add_parser("packages")
     pkgs.add_argument("sbom")

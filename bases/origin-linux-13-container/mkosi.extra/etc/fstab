@@ -1,0 +1,6 @@
+# /var is the state partition: systemd-repart creates it at first boot and
+# grows it with the disk (/usr/lib/repart.d/50-state.conf, which fixes its
+# partition UUID). /var/lib/containerd and /var/lib/origin are on it. The root
+# file system (erofs under dm-verity) is found by the initrd, and mounted
+# read-only.
+PARTUUID=507f645f-8819-4f3e-a97a-c676d4e3858b	/var	ext4	defaults,x-systemd.after=systemd-repart.service,x-systemd.growfs	0	2

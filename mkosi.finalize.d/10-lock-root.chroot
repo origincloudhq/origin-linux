@@ -1,5 +1,0 @@
-#!/bin/sh
-# Lock root's password. No password is set for any account: login is by SSH
-# key, for the user cloud-init creates.
-set -eu
-passwd --lock root >/dev/null

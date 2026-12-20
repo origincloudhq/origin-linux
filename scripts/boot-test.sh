@@ -12,6 +12,10 @@
 # without .qcow2, as scripts/build.sh writes it. Its base's guest-checks.sh
 # prints "machine-id=..." and "kernel=..." for this script.
 #
+# A base that has no login to run checks in brings its own boot test instead,
+# bases/<base>/boot-test.py: this script runs that, with the image file and
+# name, and nothing else.
+#
 # Needs /dev/kvm, qemu-system-x86_64, qemu-img, OVMF, cloud-localds
 # (cloud-image-utils) and an SSH client.
 set -euo pipefail
@@ -22,6 +26,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 resolved=$("$here/images.py" resolve "$image")
 base=$(sed -n 's/^base=//p' <<<"$resolved")
 flavor=$(sed -n 's/^flavor=//p' <<<"$resolved")
+if [ -x "$here/../bases/$base/boot-test.py" ]; then
+    exec "$here/../bases/$base/boot-test.py" "$img" "$image"
+fi
 base_checks=$here/../bases/$base/guest-checks.sh
 if ! [ -f "$base_checks" ]; then
     echo "the base $base has no guest-checks.sh" >&2

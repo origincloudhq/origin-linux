@@ -10,6 +10,11 @@ current, and built reproducibly. It comes in two flavors:
   nothing beyond that. It is the base for the images Origin builds on top of
   it: the standard flavor, and Kubernetes nodes.
 
+A second base, `origin-linux-13-container`, is a container OS: it runs OCI
+containers with containerd and nothing else, from a read-only root without a
+shell ([The container image](#the-container-image-origin-linux-13-container)).
+The rest of this section, and the next, describe the images above.
+
 **Origin Linux boots exactly like stock Debian.** It uses the same datasource
 (cloud-init with the metadata service), DHCP, systemd-networkd, and the
 bootloader and disk layout of Debian's `genericcloud` image. Nothing in it
@@ -94,7 +99,10 @@ flavor; so the shared configuration sets nothing a base sets, and lists such
 as `Packages=` add up. Settings and files that every image needs go in the
 shared layer; anything only one base needs goes in that base's directory.
 
-`scripts/build.sh` then does what mkosi can't do inside its build:
+A base that brings its own initrd (`bases/<base>/initrd/mkosi.conf`) has it
+built first, by a separate mkosi run, and passed to the image's build with
+`--initrd=`. `scripts/build.sh` then does what mkosi can't do inside its
+build:
 
 1. The base's `finalize-disk.sh`, if it has one: for
    `origin-linux-13-minimal`, it runs `grub-cloud-amd64`'s installation on the
@@ -111,7 +119,8 @@ shared layer; anything only one base needs goes in that base's directory.
    base and the flavor) is installed, and nothing else is, besides their
    dependencies and Debian's essential packages. Then the flavor's.
 3. `scripts/sbom.py` writes the SPDX SBOM (every installed package with its
-   version) from mkosi's manifest.
+   version) from mkosi's manifest, and from the initrd's for a base that
+   builds its own.
 4. `qemu-img` converts the disk to qcow2.
 
 The same snapshot gives the same packages in the same versions, and
@@ -128,8 +137,18 @@ and `sudo` without warnings, a default
 route, a DNS lookup, IPv6 if the network offers it, NTP synchronized, the SSH
 hardening, and the guest agent. It reports the time from power-on to SSH.
 
+A base that has no login to run checks in brings its own boot test,
+`bases/<base>/boot-test.py`, which `scripts/boot-test.sh` runs instead
+([the container image's](#boot-test-without-a-shell)).
+
 CI (`.github/workflows/ci.yml`) builds, checks and boot-tests every image on
-every pull request and push to `main`.
+every pull request and push to `main`. An image with a verity root (a base
+whose `mkosi.repart/` has `Verity=data`) is built a second time, on another
+runner, and CI fails unless both builds give the same root hash.
+
+The shared `mkosi.finalize.d/` runs outside the image, on mkosi's
+`$BUILDROOT` (`10-lock-root.sh` locks root's password as `passwd --lock`
+would): not every image has a shell to run a script in.
 
 ### Building locally
 
@@ -161,8 +180,14 @@ pin to the newest snapshot, or to the one given.
 ## Bases
 
 A base image has its own package set, files, disk layout and boot path; a
-flavor can only add to a base. Today there is one base,
-`origin-linux-13-minimal`. To add a base `origin-linux-13-example`, create
+flavor can only add to a base. There are two bases:
+
+| Base | What it is |
+|---|---|
+| `origin-linux-13-minimal` | Debian as a cloud instance: cloud-init, SSH, apt, GRUB for BIOS and UEFI. The standard and Kubernetes flavors build on it. |
+| `origin-linux-13-container` | A container OS: containerd on a read-only verity root, booted as a UKI by systemd-boot, no shell ([below](#the-container-image-origin-linux-13-container)). |
+
+To add a base `origin-linux-13-example`, create
 `bases/origin-linux-13-example/`:
 
 | Path | What it holds |
@@ -172,9 +197,149 @@ flavor can only add to a base. Today there is one base,
 | `finalize-disk.sh` | Optional. Run by `scripts/build.sh` on the disk mkosi wrote (`origin-linux-13-minimal` installs GRUB there). |
 | `check-image.sh` | Its build checks, sourced first by `scripts/check-image.sh` with the image file in `$img`. It mounts the image's root file system read-only at `$r`, and defines `base_cleanup` to unmount it. |
 | `guest-checks.sh` | Checks in a booted instance, run as root by `scripts/boot-test.sh`. Prints `machine-id=...` and `kernel=...`. |
+| `boot-test.py` | Optional, instead of `guest-checks.sh`: the base's whole boot test, run by `scripts/boot-test.sh` with the image file and name. |
+| `initrd/mkosi.conf` | Optional: the base's own initrd, built by `scripts/build.sh` before the image. |
+| `test_*.py` | Optional: unit tests of the base's scripts, run by CI. |
 
 The directory's name is the image's name, and `scripts/images.py list`,
 CI and the scheduled workflow pick it up from there.
+
+## The container image: `origin-linux-13-container`
+
+`origin-linux-13-container` runs OCI containers with containerd, and nothing
+else. Nobody logs in to it: there is no shell, no package manager, no SSH and
+no cloud-init. It is updated by replacing the image, never in place. What
+starts the containers is not part of this image.
+
+### What it contains
+
+| Package | Why |
+|---|---|
+| `linux-image-cloud-amd64` | Debian's kernel for virtual machines. |
+| `systemd`, `systemd-sysv`, `udev`, `dbus` | The init system and device management. |
+| `systemd-resolved`, `systemd-timesyncd` | DNS and time. The network is systemd-networkd's (part of `systemd`), by DHCP on every Ethernet interface. |
+| `systemd-boot-efi`, `systemd-repart` | The UEFI stub of the UKI and systemd-boot; `systemd-repart` creates the state partition at the first boot. `bootctl` and `ukify` (`systemd-boot`, `systemd-ukify`) run from mkosi's tools tree at build time and are not in the image. |
+| `containerd`, `runc` | The container runtime. |
+| `e2fsprogs`, `xfsprogs` | File systems for the state partition and for volumes. |
+| `ca-certificates` | To pull images over TLS. |
+| `qemu-guest-agent` | Shutdown and freezing the file systems for snapshots, nothing else (below). |
+
+No recommends, no documentation, no translations or locales, as in every
+image.
+
+### What it leaves out, and why
+
+- **No shell and no interpreter.** `bash`, `dash` (`/bin/sh`), `perl-base`,
+  and what only they need, are removed after the packages are installed
+  (`mkosi.postinst.d/90-no-shell.py`), and with them their entries in dpkg's
+  database, so the SBOM and the package-set check see what really is in the
+  image. Debian marks them essential, so apt can't remove them itself. A
+  container OS needs none: nothing on it runs a script, and a shell is the
+  first thing an attacker who gets in wants. Every account's login shell is
+  `nologin`; the gettys are masked, so there is no login prompt on any
+  console either.
+- **No package manager.** `dpkg` (and apt, which is never installed) is
+  removed: the image is replaced as a whole, and its root can't be written
+  anyway. The dpkg database stays in the image's `/var/lib/dpkg/`, which the
+  state partition hides at runtime, so the build checks can read it.
+- **No SSH, sudo or cloud-init.** Nothing to log in to, and nothing to
+  configure from user data: what runs on the instance comes as containers.
+- **No initramfs-tools.** Debian's kernel package pulls it in (with
+  `klibc-utils`, which carries a shell); the image doesn't need it, since
+  mkosi builds the initrd. That initrd is built from `initrd/` and has no
+  shell either: systemd, udev and `systemd-veritysetup`, with the kernel
+  modules mkosi's own initrd has.
+- **The guest agent can't run or read anything.** `/etc/qemu/qemu-ga.conf`
+  allows only `guest-ping`, `guest-info`, `guest-sync*`, `guest-shutdown` and
+  `guest-fsfreeze-*`. Everything that runs a command (`guest-exec`), reads or
+  writes a file (`guest-file-*`), or reads the guest's state (users, network
+  interfaces, ...) is refused.
+
+`check-image.sh` fails the build if a shell or interpreter, `apt`, `dpkg`,
+`sshd`, `sudo` or `cloud-init` is in the image or the initrd, and, as for every
+image, if anything beyond the declared packages and their dependencies is
+installed.
+
+### Disk layout
+
+| # | Partition | File system | Size | Contents |
+|---|---|---|---|---|
+| 1 | ESP | FAT32 | 512 MiB | systemd-boot, and the UKI in `EFI/Linux/` |
+| 2 | root | erofs, read-only | what it needs | `/`, `/usr` and `/etc` |
+| 3 | root verity | dm-verity hash tree | what it needs | the hashes of partition 2 |
+| 4 | state | ext4 | the rest of the disk | `/var`: created and grown at boot |
+
+UEFI only: the image has no BIOS boot path. systemd-boot boots the unified
+kernel image (UKI): kernel, initrd and command line in one EFI binary. The
+command line carries the root hash (`roothash=`), so the root file system
+the UKI boots can't be changed without changing the UKI. The initrd sets up
+`/dev/mapper/root` with dm-verity from partitions 2 and 3 and mounts it
+read-only; a block that doesn't match its hash is an I/O error.
+systemd-repart derives the UUIDs of partitions 2 and 3 from the root hash, so
+two builds with the same root hash have the same partition table too. (Nothing
+signs the UKI yet: Secure Boot is a separate step.)
+
+The image is three partitions. At the first boot `systemd-repart` (with
+`/usr/lib/repart.d/50-state.conf`) adds partition 4 over the rest of the
+disk, formats it ext4 and mounts it at `/var` (`/etc/fstab`, by its fixed
+PARTUUID); later boots find it and grow it if the disk has grown.
+`/var/lib/containerd` (images and containers) and `/var/lib/origin` are on it,
+and survive a reboot.
+
+What is writable, and where:
+
+- `/run` and `/tmp`: tmpfs, in RAM.
+- The journal: in RAM (`Storage=volatile`, at most 64 MiB), in
+  `/run/log/journal`.
+- `/etc`: part of the read-only image. `/etc/machine-id` is empty in the
+  image, so systemd generates a transient machine-id at each boot.
+  `/etc/.updated` is set at build time, so no update service runs at boot.
+- `/var`: the state partition.
+
+### Reproducible builds
+
+Two builds of the same commit give the same root hash. CI builds the image a
+second time, on another runner, and compares the root hashes. The build
+removes what would differ between two builds: ldconfig's cache, the
+journal's message catalog, debconf's databases (`mkosi.finalize.d/50-read-only.sh`).
+The release notes name the root hash.
+
+### Boot test without a shell
+
+The boot test (`bases/origin-linux-13-container/boot-test.py`, run by
+`scripts/boot-test.sh`) boots the image with UEFI firmware on an 8 GiB disk.
+With no shell and no login in the image, nothing can be run in the instance
+from outside, and SSH isn't there either. So the checks are passed to the
+instance as two systemd units (`boot-test/`), as system credentials over
+SMBIOS (`systemd.extra-unit.*`): the image itself is not changed and doesn't
+contain them. Once the boot has finished, they run fixed commands of the
+image itself (`findmnt`, `systemctl`, `networkctl`, `ctr`, ...), with no
+shell in between, and write their output to a virtio serial port. The test
+reads that port and checks:
+
+- `systemctl is-system-running` is `running`, and no unit failed;
+- `/` is `/dev/mapper/root`, erofs, read-only, and a dm-verity device;
+- `/bin/sh`, `bash`, `dash` and `busybox` don't exist;
+- `/var` is ext4 on the state partition, which reaches the end of the disk;
+  `/run`, `/tmp` and `/etc/machine-id` are tmpfs, the journal is in `/run`;
+- containerd, the guest agent, systemd-networkd, -resolved and -timesyncd
+  are active, and containerd answers `ctr version`;
+- DHCP brought the network up, and a DNS lookup works.
+
+It reads the kernel's output from the serial console (ttyS0), and talks to
+the guest agent from the host: `guest-ping` and `guest-fsfreeze-status` are
+answered, and `guest-exec`, `guest-file-open` and the other commands that run
+or read something are refused. Then it reboots the instance through the
+guest agent, runs the checks again (the state partition must be the same
+file system), and shuts it down through the guest agent.
+
+Building and testing it locally is the same as for the other images:
+
+```sh
+sudo apt-get install cryptsetup-bin zstd   # besides the packages above
+sudo env PATH=/opt/mkosi/bin:$PATH scripts/build.sh origin-linux-13-container
+scripts/boot-test.sh out/origin-linux-13-container/origin-linux-13-container.qcow2
+```
 
 ## Flavors
 
@@ -334,7 +499,8 @@ containerd supports the new minor
 
 A tag `<image>-<YYYYMMDD>[.<n>]` releases that image: `origin-linux-13-20261217`
 (standard), then `origin-linux-13-20261217.1` for a second release the same
-day; `origin-linux-13-minimal-20261217` releases the minimal image. The
+day; `origin-linux-13-minimal-20261217` releases the minimal image, and
+`origin-linux-13-container-20261217` the container image. The
 release workflow builds the image from the tagged commit, checks and
 boot-tests it, and creates the GitHub release with:
 
@@ -342,6 +508,8 @@ boot-tests it, and creates the GitHub release with:
   `origin-linux-13-minimal-amd64.qcow2`;
 - `<image>-amd64.spdx.json`, its SBOM;
 - `SHA256SUMS` for both.
+
+The release notes of an image with a verity root name its root hash.
 
 The asset names carry no date; the tag does. They are the names the
 packages.origincloud.eu publisher reads.

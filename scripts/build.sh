@@ -5,12 +5,15 @@
 #   sudo scripts/build.sh IMAGE
 #
 # mkosi reads the base's bases/<base>/ first, then the shared mkosi.conf and
-# mkosi.conf.d/, then the flavor's mkosi.profiles/<flavor>/. The base's
-# finalize-disk.sh, if it has one, then runs on the disk mkosi wrote.
+# mkosi.conf.d/, then the flavor's mkosi.profiles/<flavor>/. A base that
+# brings its own initrd (bases/<base>/initrd/mkosi.conf) has it built first,
+# and passed to the image's build. The base's finalize-disk.sh, if it has
+# one, then runs on the disk mkosi wrote.
 #
 # Writes out/<image>/: <image>.qcow2, <image>.spdx.json (SBOM), and the raw
-# disk and mkosi's manifest it was made from. Needs root (mkosi, loop devices),
-# mkosi 26 or newer, qemu-img, sfdisk and python3.
+# disk and mkosi's manifest it was made from (and the initrd's, and the root
+# hash in <image>.roothash for a verity root). Needs root (mkosi, loop
+# devices), mkosi 26 or newer, qemu-img, sfdisk and python3.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -40,6 +43,16 @@ if [ -n "$version" ]; then
 fi
 
 mkdir -p "$out"
+manifests=("$out/$image.manifest")
+
+if [ -f "bases/$base/initrd/mkosi.conf" ]; then
+    echo "::group::mkosi build the initrd of $base"
+    mkosi --force --directory="bases/$base/initrd" --output-directory="$PWD/$out" build
+    echo "::endgroup::"
+    args+=(--initrd="$PWD/$out/initrd.cpio.zst")
+    manifests+=("$out/initrd.manifest")
+fi
+
 echo "::group::mkosi build $image"
 mkosi "${args[@]}" build
 echo "::endgroup::"
@@ -60,7 +73,7 @@ sbom_args=(--name "$image" --snapshot "$snapshot" --epoch "$epoch")
 if [ -n "$flavor" ] && [ -f "mkosi.profiles/$flavor/sbom-origins" ]; then
     sbom_args+=(--origins "mkosi.profiles/$flavor/sbom-origins")
 fi
-scripts/sbom.py generate "${sbom_args[@]}" "$out/$image.manifest" >"$out/$image.spdx.json"
+scripts/sbom.py generate "${sbom_args[@]}" "${manifests[@]}" >"$out/$image.spdx.json"
 
 qemu-img convert -f raw -O qcow2 -c "$raw" "$out/$image.qcow2"
 

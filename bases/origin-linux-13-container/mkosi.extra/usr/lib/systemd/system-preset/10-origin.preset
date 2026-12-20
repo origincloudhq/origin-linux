@@ -1,0 +1,9 @@
+# Units enabled in origin-linux-13-container. mkosi applies presets to the
+# whole image, and everything not listed here is disabled by
+# 99-origin-default.preset.
+enable systemd-networkd.service
+enable systemd-resolved.service
+enable systemd-timesyncd.service
+enable containerd.service
+enable qemu-guest-agent.service
+enable fstrim.timer
