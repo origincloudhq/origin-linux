@@ -31,6 +31,13 @@ PACKAGES = {
     "cpio": (False, "", ["/usr/bin/cpio"]),
     "debconf": (False, "perl-base", ["/usr/bin/debconf"]),
     "containerd": (False, "debconf | debconf-2.0", ["/usr/bin/containerd"]),
+    "xfsprogs": (False, "python3-dbus, python3:any, libinih1", ["/usr/sbin/xfs_scrub", "/usr/sbin/xfs_scrub_all"]),
+    "libinih1": (False, "", ["/usr/lib/libinih.so.1"]),
+    "python3": (False, "python3.13", ["/usr/bin/python3"]),
+    "python3.13": (False, "", ["/usr/bin/python3.13"]),
+    "python3-dbus": (False, "python3", ["/usr/lib/python3", "/usr/lib/python3/dist-packages",
+                                       "/usr/lib/python3/dist-packages/dbus",
+                                       "/usr/lib/python3/dist-packages/dbus/__init__.py"]),
 }
 
 
@@ -39,7 +46,7 @@ class NoShell(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "root"
         root = self.root
-        for d in ("usr/bin", "usr/sbin", "usr/lib/systemd", "usr/lib/klibc/bin", "etc/dpkg",
+        for d in ("usr/bin", "usr/sbin", "usr/lib/systemd", "usr/lib/klibc/bin", "usr/lib/python3/dist-packages/dbus", "etc/dpkg",
                   "etc/alternatives", "boot", "usr/share/doc/bash", "usr/share/initramfs-tools",
                   "var/lib/dpkg/info"):
             (root / d).mkdir(parents=True, exist_ok=True)
@@ -64,7 +71,7 @@ class NoShell(unittest.TestCase):
         (root / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/bash\nsync:x:4:65534:sync:/bin:/bin/sync\n")
         (root / "etc/shells").write_text("/bin/sh\n/bin/bash\n")
         self.config = Path(self.tmp.name) / "config.json"
-        self.config.write_text(json.dumps({"Packages": ["systemd", "linux-image-cloud", "containerd"]}))
+        self.config.write_text(json.dumps({"Packages": ["systemd", "linux-image-cloud", "containerd", "xfsprogs"]}))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -83,12 +90,13 @@ class NoShell(unittest.TestCase):
         self.assertEqual(
             self.installed(),
             {"base-files", "coreutils", "util-linux", "tar", "systemd", "libsystemd0", "mount",
-             "linux-image-cloud", "kmod", "debconf", "containerd"},
+             "linux-image-cloud", "kmod", "debconf", "containerd", "xfsprogs", "libinih1"},
         )
         root = self.root
         for gone in ("usr/bin/bash", "usr/bin/dash", "usr/bin/sh", "usr/bin/dpkg", "usr/bin/perl",
                      "etc/dpkg/dpkg.cfg", "usr/lib/klibc/bin/sh.shared", "usr/bin/cpio",
                      "usr/share/doc/bash/copyright", "var/lib/dpkg/info/bash.list",
+                     "usr/bin/python3", "usr/bin/python3.13", "usr/lib/python3",
                      "var/lib/dpkg/info/dash.postinst", "etc/alternatives/pager", "usr/bin/pager"):
             self.assertFalse(os.path.lexists(root / gone), gone)
         # Empty directories of removed packages go; directories and links of

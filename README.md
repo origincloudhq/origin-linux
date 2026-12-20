@@ -223,6 +223,7 @@ starts the containers is not part of this image.
 | `e2fsprogs`, `xfsprogs` | File systems for the state partition and for volumes. |
 | `ca-certificates` | To pull images over TLS. |
 | `qemu-guest-agent` | Shutdown and freezing the file systems for snapshots, nothing else (below). |
+| `liblzma5` | kmod opens it at runtime to load Debian's xz-compressed kernel modules; without dpkg nothing else would pull it in. |
 
 No recommends, no documentation, no translations or locales, as in every
 image.
@@ -230,7 +231,9 @@ image.
 ### What it leaves out, and why
 
 - **No shell and no interpreter.** `bash`, `dash` (`/bin/sh`), `perl-base`,
-  and what only they need, are removed after the packages are installed
+  `python3` and `python3-dbus` (which `xfsprogs` depends on for
+  `xfs_scrub_all`, a script whose timer the image doesn't enable), and what
+  only they need, are removed after the packages are installed
   (`mkosi.postinst.d/90-no-shell.py`), and with them their entries in dpkg's
   database, so the SBOM and the package-set check see what really is in the
   image. Debian marks them essential, so apt can't remove them itself. A

@@ -18,7 +18,9 @@ the remaining essential packages don't reach through Depends or Pre-Depends,
 without passing through a package in REMOVE. initramfs-tools comes with the
 kernel package (its dependency "initramfs-tools | linux-initramfs-tool"),
 but builds nothing here, as mkosi builds the initrd itself; it brings klibc's
-sh and maybe busybox along.
+sh and maybe busybox along. xfsprogs depends on python3 and python3-dbus for
+xfs_scrub_all, a script its timer runs; the image doesn't enable that timer,
+and keeps xfs_scrub and the rest of xfsprogs.
 
 Then no account has a login shell (each gets nologin, or false), root is
 locked in /etc/shadow, and /etc/shells lists nothing.
@@ -30,7 +32,7 @@ import re
 import sys
 from pathlib import Path
 
-REMOVE = {"bash", "dash", "dpkg", "perl-base", "initramfs-tools"}
+REMOVE = {"bash", "dash", "dpkg", "perl-base", "initramfs-tools", "python3", "python3-dbus"}
 
 # What check-image.sh also fails on: shells and command interpreters.
 SHELLS = re.compile(
@@ -154,8 +156,10 @@ def main() -> None:
                 directories.add(path)
             elif full.is_symlink() or full.exists():
                 full.unlink()
+        # <package>[:<arch>].<kind>, and not python3.13.list for python3.
+        own = re.compile(rf"{re.escape(package)}(:[^.]+)?\.[^.]+")
         for info in (dpkg / "info").iterdir():
-            if info.name.startswith((f"{package}.", f"{package}:")):
+            if own.fullmatch(info.name):
                 info.unlink()
 
     for path in sorted(directories, key=lambda p: p.count("/"), reverse=True):
