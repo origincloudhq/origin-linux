@@ -1,0 +1,6 @@
+# DHCP on every Ethernet interface.
+[Match]
+Name=en* eth*
+
+[Network]
+DHCP=yes

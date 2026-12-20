@@ -6,7 +6,8 @@
 #
 #   scripts/release.sh TAG IMAGE DIR
 #
-# DIR holds IMAGE.qcow2 and IMAGE.spdx.json (the build's artifact). The tag
+# DIR holds IMAGE.qcow2 and IMAGE.spdx.json (the build's artifact), and
+# IMAGE.roothash for an image with a verity root, which the notes name. The tag
 # must exist on GitHub already. Needs gh with contents: write.
 set -euo pipefail
 
@@ -27,6 +28,10 @@ snapshot=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["pac
     "$assets/$asset.spdx.json")
 "$here/sbom.py" packages "$assets/$asset.spdx.json" >"$assets/packages"
 kernel=$(awk '$1 ~ /^linux-image-[0-9].*-cloud-amd64$/ { print $1 " " $2 }' "$assets/packages")
+roothash=
+if [ -f "$dir/$image.roothash" ]; then
+    roothash=$'\n'"- Root hash (dm-verity): \`$(cat "$dir/$image.roothash")\`"
+fi
 
 # A flavor can add lines of its own (mkosi.profiles/<flavor>/release-notes.sh).
 flavor=$("$here/images.py" resolve-tag "$tag" | sed -n 's/^flavor=//p')
@@ -41,7 +46,7 @@ ${flavor_notes:+
 $flavor_notes
 }
 - Kernel: \`$kernel\`
-- Packages: $(wc -l <"$assets/packages") (listed with versions in \`$asset.spdx.json\`)
+- Packages: $(wc -l <"$assets/packages") (listed with versions in \`$asset.spdx.json\`)$roothash
 
 Verify the download with \`sha256sum --check --ignore-missing SHA256SUMS\`.
 EOF

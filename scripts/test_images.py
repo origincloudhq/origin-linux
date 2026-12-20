@@ -188,7 +188,8 @@ class RepositoryTest(unittest.TestCase):
 
     def test_list(self) -> None:
         listed = images.images()
-        self.assertEqual(listed[0], {"image": MINIMAL, "base": MINIMAL, "flavor": "", "version": ""})
+        self.assertIn({"image": MINIMAL, "base": MINIMAL, "flavor": "", "version": ""}, listed)
+        self.assertIn({"image": CONTAINER, "base": CONTAINER, "flavor": "", "version": ""}, listed)
         self.assertIn({"image": "origin-linux-13", "base": MINIMAL, "flavor": "standard", "version": ""}, listed)
         self.assertEqual(images.name("standard"), "origin-linux-13")
         for entry in listed:

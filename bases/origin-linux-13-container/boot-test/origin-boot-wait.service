@@ -1,0 +1,20 @@
+# Not part of the image. The boot test (boot-test.py) passes this unit to the
+# instance as a system credential (systemd.extra-unit.*, by SMBIOS), and makes
+# multi-user.target want it: once the boot has finished, it starts
+# origin-boot-check.service, which reports on the instance. The image has no
+# shell, so the checks are commands of the image itself, and their output
+# goes to a virtio serial port the test reads.
+[Unit]
+Description=Wait for the boot to finish, then run the boot test's checks
+Wants=dev-virtio\x2dports-org.origincloud.boot\x2dcheck.device
+After=dev-virtio\x2dports-org.origincloud.boot\x2dcheck.device
+OnSuccess=origin-boot-check.service
+OnFailure=origin-boot-check.service
+
+[Service]
+# Not oneshot: the boot can only finish once this unit's start job has.
+Type=exec
+StandardOutput=append:/dev/virtio-ports/org.origincloud.boot-check
+StandardError=inherit
+ExecStartPre=/usr/bin/echo ORIGIN-BOOT-CHECK-BEGIN
+ExecStart=/usr/bin/systemctl is-system-running --wait

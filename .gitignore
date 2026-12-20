@@ -1,7 +1,8 @@
 /out/
 /mkosi.output/
 /mkosi.cache/
-/mkosi.tools/
+# The tools tree, also of a base's own initrd (bases/<base>/initrd/).
+mkosi.tools/
 /mkosi.local.conf
 /mkosi.local/
 __pycache__/

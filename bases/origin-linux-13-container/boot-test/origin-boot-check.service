@@ -1,0 +1,44 @@
+# Not part of the image: see origin-boot-wait.service. Each command's output
+# follows a line "== <section>"; boot-test.py reads and judges them.
+[Unit]
+Description=Report on the instance to the boot test
+
+[Service]
+Type=oneshot
+StandardOutput=append:/dev/virtio-ports/org.origincloud.boot-check
+StandardError=inherit
+ExecStartPre=-/usr/lib/systemd/systemd-networkd-wait-online --timeout=60
+ExecStart=-/usr/bin/echo "== system"
+ExecStart=-/usr/bin/systemctl is-system-running
+ExecStart=-/usr/bin/systemctl --failed --no-legend --plain --no-pager
+ExecStart=-/usr/bin/echo "== kernel"
+ExecStart=-/usr/bin/uname -r
+ExecStart=-/usr/bin/cat /proc/cmdline
+ExecStart=-/usr/bin/echo "== root"
+ExecStart=-/usr/bin/findmnt --noheadings --output SOURCE,FSTYPE,OPTIONS /
+ExecStart=-/usr/bin/echo "== verity"
+ExecStart=-/usr/bin/cat /sys/block/dm-0/dm/name /sys/block/dm-0/dm/uuid
+ExecStart=-/usr/bin/echo "== shells"
+ExecStart=-/usr/bin/ls /bin/sh /usr/bin/sh /bin/bash /usr/bin/bash /usr/bin/dash /usr/bin/busybox
+ExecStart=-/usr/bin/echo "== var"
+ExecStart=-/usr/bin/findmnt --noheadings --output FSTYPE,UUID /var
+ExecStart=-/usr/bin/echo "== disk"
+ExecStart=-/usr/bin/lsblk --bytes --noheadings --raw --output NAME,START,SIZE,PARTLABEL /dev/vda
+ExecStart=-/usr/bin/echo "== volatile"
+ExecStart=-/usr/bin/findmnt --noheadings --output TARGET,FSTYPE /tmp
+ExecStart=-/usr/bin/findmnt --noheadings --output TARGET,FSTYPE /run
+ExecStart=-/usr/bin/findmnt --noheadings --output TARGET,FSTYPE /etc/machine-id
+ExecStart=-/usr/bin/echo "== journal"
+ExecStart=-/usr/bin/ls -d /run/log/journal /var/log/journal
+ExecStart=-/usr/bin/echo "== units"
+ExecStart=-/usr/bin/systemctl is-active containerd.service qemu-guest-agent.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service
+ExecStart=-/usr/bin/systemctl show --property=Result systemd-repart.service
+ExecStart=-/usr/bin/echo "== containerd"
+ExecStart=-/usr/bin/ctr version
+ExecStart=-/usr/bin/echo "== network"
+ExecStart=-/usr/bin/networkctl status --no-pager --lines=0 en*
+ExecStart=-/usr/bin/echo "== dns"
+ExecStart=-/usr/bin/resolvectl query --legend=no deb.debian.org
+ExecStart=-/usr/bin/echo "== machine-id"
+ExecStart=-/usr/bin/cat /etc/machine-id
+ExecStart=/usr/bin/echo ORIGIN-BOOT-CHECK-END

@@ -17,16 +17,16 @@ jobs:
       - name: shellcheck
         run: |
           shellcheck --severity=warning scripts/*.sh mkosi.finalize.d/* \
-            bases/*/*.sh bases/*/mkosi.*.d/* \
+            bases/*/*.sh $(grep -lr '^#!/bin/\(ba\)\?sh' bases/*/mkosi.*.d/) \
             mkosi.profiles/*/*.sh mkosi.profiles/*/mkosi.*.d/*
       - name: python
-        run: python3 -m py_compile scripts/*.py mkosi.profiles/*/*.py
+        run: python3 -m py_compile scripts/*.py mkosi.profiles/*/*.py bases/*/*.py bases/*/mkosi.*.d/*.py
       - name: tests
         run: |
           python3 -m unittest discover -v -s scripts -p 'test_*.py'
-          for flavor in mkosi.profiles/*/; do
-            if compgen -G "$flavor/test_*.py" >/dev/null; then
-              python3 -m unittest discover -v -s "$flavor" -p 'test_*.py'
+          for dir in bases/*/ mkosi.profiles/*/; do
+            if compgen -G "$dir/test_*.py" >/dev/null; then
+              python3 -m unittest discover -v -s "$dir" -p 'test_*.py'
             fi
           done
 
@@ -34,10 +34,17 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       images: ${{ steps.list.outputs.images }}
+      verity: ${{ steps.list.outputs.verity }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: list
-        run: echo "images=$(scripts/images.py list)" >>"$GITHUB_OUTPUT"
+        run: |
+          echo "images=$(scripts/images.py list)" >>"$GITHUB_OUTPUT"
+          # The bases with a verity root (Verity=data in mkosi.repart/): CI
+          # builds them twice and compares the root hashes.
+          verity=$(grep -l '^Verity=data$' bases/*/mkosi.repart/*.conf | cut -d/ -f2 | sort -u |
+            jq -Rnc '[inputs]')
+          echo "verity=$verity" >>"$GITHUB_OUTPUT"
 
   image:
     needs: images
@@ -48,3 +55,44 @@ jobs:
     uses: ./.github/workflows/image.yml
     with:
       image: ${{ matrix.image }}
+
+  # Reproducible: a second build of an image with a verity root, on another
+  # runner, must give the same root hash as the first.
+  rebuild:
+    needs: images
+    if: ${{ needs.images.outputs.verity != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.images.outputs.verity) }}
+    uses: ./.github/workflows/image.yml
+    with:
+      image: ${{ matrix.image }}
+      rebuild: true
+
+  reproducible:
+    needs: [images, image, rebuild]
+    if: ${{ !cancelled() && needs.images.outputs.verity != '[]' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.images.outputs.verity) }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-${{ matrix.image }}
+          path: first
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rebuild-${{ matrix.image }}
+          path: second
+      - name: Compare the root hashes
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          first=$(cat "first/out/$IMAGE/$IMAGE.roothash")
+          second=$(cat "second/$IMAGE.roothash")
+          echo "first build:  $first"
+          echo "second build: $second"
+          test -n "$first" && test "$first" = "$second"
