@@ -232,8 +232,9 @@ image.
 
 - **No shell and no interpreter.** `bash`, `dash` (`/bin/sh`), `perl-base`,
   `python3` and `python3-dbus` (which `xfsprogs` depends on for
-  `xfs_scrub_all`, a script whose timer the image doesn't enable), and what
-  only they need, are removed after the packages are installed
+  `xfs_scrub_all`, a script whose timer the image doesn't enable), `debconf`
+  (whose `dpkg-reconfigure` is a Perl script for maintainer scripts), and
+  what only they need, are removed after the packages are installed
   (`mkosi.postinst.d/90-no-shell.py`), and with them their entries in dpkg's
   database, so the SBOM and the package-set check see what really is in the
   image. Debian marks them essential, so apt can't remove them itself. A

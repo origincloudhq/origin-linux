@@ -20,7 +20,9 @@ kernel package (its dependency "initramfs-tools | linux-initramfs-tool"),
 but builds nothing here, as mkosi builds the initrd itself; it brings klibc's
 sh and maybe busybox along. xfsprogs depends on python3 and python3-dbus for
 xfs_scrub_all, a script its timer runs; the image doesn't enable that timer,
-and keeps xfs_scrub and the rest of xfsprogs.
+and keeps xfs_scrub and the rest of xfsprogs. debconf (dpkg-reconfigure,
+dpkg-preconfigure: Perl scripts) only serves maintainer scripts, and nothing
+is installed into the image after the build.
 
 Then no account has a login shell (each gets nologin, or false), root is
 locked in /etc/shadow, and /etc/shells lists nothing.
@@ -32,7 +34,8 @@ import re
 import sys
 from pathlib import Path
 
-REMOVE = {"bash", "dash", "dpkg", "perl-base", "initramfs-tools", "python3", "python3-dbus"}
+REMOVE = {"bash", "dash", "dpkg", "perl-base", "initramfs-tools", "python3", "python3-dbus",
+          "debconf"}
 
 # What check-image.sh also fails on: shells and command interpreters.
 SHELLS = re.compile(

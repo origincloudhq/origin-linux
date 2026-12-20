@@ -29,7 +29,7 @@ PACKAGES = {
     "initramfs-tools-core": (False, "klibc-utils, kmod, cpio", ["/usr/share/initramfs-tools/init"]),
     "klibc-utils": (False, "", ["/usr/lib/klibc/bin/sh.shared"]),
     "cpio": (False, "", ["/usr/bin/cpio"]),
-    "debconf": (False, "perl-base", ["/usr/bin/debconf"]),
+    "debconf": (False, "perl-base", ["/usr/bin/debconf", "/usr/sbin/dpkg-reconfigure"]),
     "containerd": (False, "debconf | debconf-2.0", ["/usr/bin/containerd"]),
     "xfsprogs": (False, "python3-dbus, python3:any, libinih1", ["/usr/sbin/xfs_scrub", "/usr/sbin/xfs_scrub_all"]),
     "libinih1": (False, "", ["/usr/lib/libinih.so.1"]),
@@ -90,13 +90,14 @@ class NoShell(unittest.TestCase):
         self.assertEqual(
             self.installed(),
             {"base-files", "coreutils", "util-linux", "tar", "systemd", "libsystemd0", "mount",
-             "linux-image-cloud", "kmod", "debconf", "containerd", "xfsprogs", "libinih1"},
+             "linux-image-cloud", "kmod", "containerd", "xfsprogs", "libinih1"},
         )
         root = self.root
         for gone in ("usr/bin/bash", "usr/bin/dash", "usr/bin/sh", "usr/bin/dpkg", "usr/bin/perl",
                      "etc/dpkg/dpkg.cfg", "usr/lib/klibc/bin/sh.shared", "usr/bin/cpio",
                      "usr/share/doc/bash/copyright", "var/lib/dpkg/info/bash.list",
                      "usr/bin/python3", "usr/bin/python3.13", "usr/lib/python3",
+                     "usr/bin/debconf", "usr/sbin/dpkg-reconfigure",
                      "var/lib/dpkg/info/dash.postinst", "etc/alternatives/pager", "usr/bin/pager"):
             self.assertFalse(os.path.lexists(root / gone), gone)
         # Empty directories of removed packages go; directories and links of
