@@ -222,9 +222,9 @@ as why it doesn't start a container, go to the serial console (`ttyS0`) and the
 container's output also to the journal. Its README describes the configuration
 in full.
 
-Version 0.1.0, the one pinned now, doesn't support references to secrets and to
-objects in buckets yet, nor `registryCredentials`: it starts nothing for a
-configuration that has one, and names the field on the console.
+The image pins version 0.2.0. It fetches the secrets the configuration refers
+to (in `env`, `files` and `registryCredentials`) and the bucket objects in
+`files` with the instance's service account, at every start of the container.
 
 ### What it contains
 
