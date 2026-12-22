@@ -3,8 +3,9 @@
 # scripts/boot-test.sh after the base's guest-checks.sh: the node as it boots
 # (containerd running, the kubelet enabled but waiting for a join), then
 # `kubeadm init` for the image's own Kubernetes version with no ignored
-# preflight checks, the API server's /readyz, and `kubeadm reset`. Needs
-# egress to registry.k8s.io for the control plane images.
+# preflight checks, the API server's /readyz, `kubeadm join`'s discovery with
+# the join unit's files, and `kubeadm reset`. Needs egress to registry.k8s.io
+# for the control plane images.
 set -uo pipefail
 
 failed=0
@@ -69,6 +70,29 @@ if kubeadm init --kubernetes-version "$kubernetes" >"$log" 2>&1; then
     check "containerd's sandbox image is the one kubeadm pulled" bash -c '
         want=$(kubeadm config images list --kubernetes-version "$0" 2>/dev/null | grep /pause:)
         [ -n "$want" ] && grep -q "sandbox = '\''$want'\''" /etc/containerd/config.toml' "$kubernetes"
+    # The files origin-kubernetes-join hands kubeadm, against this API server:
+    # kubeadm join's preflight discovers the cluster through them and reads its
+    # configuration with the token. This node is a control plane already, hence
+    # the ignored checks.
+    joins() {
+        kubeadm token create --ttl 5m | timeout 60 python3 -B -c '
+import importlib.machinery, importlib.util, subprocess, sys, tempfile
+loader = importlib.machinery.SourceFileLoader("kj", "/usr/libexec/origin/kubernetes-join")
+kj = importlib.util.module_from_spec(importlib.util.spec_from_loader("kj", loader))
+loader.exec_module(kj)
+server = subprocess.check_output(
+    ["kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "config", "view",
+     "-o", "jsonpath={.clusters[0].cluster.server}"], text=True)
+answer = kj.Answer(kj.json.dumps({
+    "endpoint": server, "clusterCaCertificate": open("/etc/kubernetes/pki/ca.crt").read(),
+    "token": sys.stdin.read().strip(), "expireTime": "2100-01-01T00:00:00Z"}))
+with tempfile.TemporaryDirectory(dir="/run") as run_dir:
+    config = kj.write_join_files(run_dir, answer)
+    sys.exit(subprocess.call(["kubeadm", "join", "phase", "preflight",
+                              "--ignore-preflight-errors=all", "--config", config]))
+' >"$log" 2>&1 || { grep -v WARNING "$log" | sed 's/^/      /'; return 1; }
+    }
+    check "kubeadm join accepts origin-kubernetes-join's files" joins
 else
     echo "FAIL  kubeadm init $kubernetes"
     sed 's/^/      /' "$log"

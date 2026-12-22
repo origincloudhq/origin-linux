@@ -282,7 +282,10 @@ class Join(unittest.TestCase):
         cluster = discovery["clusters"][0]["cluster"]
         self.assertEqual(cluster["server"], "https://203.0.113.10:6443")
         self.assertEqual(kj.base64.b64decode(cluster["certificate-authority-data"]).decode(), CA)
-        self.assertEqual(discovery["users"], [])
+        # kubeadm refuses a context whose user is missing; the user holds no credential.
+        context = {c["name"]: c["context"] for c in discovery["contexts"]}[discovery["current-context"]]
+        self.assertEqual(context["cluster"], discovery["clusters"][0]["name"])
+        self.assertEqual(discovery["users"], [{"name": context["user"], "user": {}}])
         self.assertEqual(join["timeouts"]["discovery"], "1m0s")
 
     def test_a_failed_join_is_reset_and_tried_again(self):
