@@ -256,9 +256,11 @@ def write_join_files(run_dir, answer):
                         },
                     }
                 ],
-                "contexts": [{"name": "join", "context": {"cluster": "cluster"}}],
+                # kubeadm refuses a context that names no user. This one has no
+                # credential: discovery reads cluster-info anonymously.
+                "contexts": [{"name": "join", "context": {"cluster": "cluster", "user": "join"}}],
                 "current-context": "join",
-                "users": [],
+                "users": [{"name": "join", "user": {}}],
             }
         ),
     )
