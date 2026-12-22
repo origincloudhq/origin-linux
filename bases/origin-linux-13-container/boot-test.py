@@ -17,12 +17,24 @@ judges. The kernel's output is read from the serial console, ttyS0. The
 guest agent is checked from the host: it answers ping, info, fsfreeze and
 shutdown, and refuses guest-exec, guest-file-open and the like.
 
-Needs /dev/kvm, qemu-system-x86_64, qemu-img and OVMF.
+A container runs end to end: boot_services.py serves a small image from a
+registry of the test's own and stubs the metadata service, whose image config
+names that image. origin-container-supervisor pulls and runs it, and the test
+waits for the container's output on the serial console. The supervisor pulls
+over HTTPS only, so the instance has to trust the registry's certificate: the
+test passes it as one more system credential, with a drop-in that has
+containerd, which does the pull, read it (SSL_CERT_FILE). The image has no
+setting for this and is not changed.
+
+Needs /dev/kvm, qemu-system-x86_64, qemu-img, OVMF, openssl and a static
+busybox (busybox-static).
 """
 
 import base64
 import os
 import re
+import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -31,6 +43,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "scripts"))
+from boot_services import Metadata, Registry, TestImage, static_busybox  # noqa: E402
 from qga import Agent, AgentError  # noqa: E402
 
 BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", "300"))
@@ -40,6 +53,20 @@ DISK_BYTES = 8 * 1024**3
 UNITS = ("origin-boot-wait.service", "origin-boot-check.service")
 REFUSED = ("guest-exec", "guest-exec-status", "guest-file-open", "guest-file-read",
            "guest-get-osinfo", "guest-network-get-interfaces", "guest-set-user-password")
+
+# The host, as the instance sees it: the gateway of QEMU's user network.
+HOST = "10.0.2.2"
+# The registry's certificate in the instance, and what makes containerd trust it.
+REGISTRY_CA = "origin-boot-test.registry-ca"
+CONTAINERD_DROPIN = f"[Service]\nEnvironment=SSL_CERT_FILE=/run/credentials/@system/{REGISTRY_CA}\n"
+# What the test container runs: it writes to both streams, and ends on SIGTERM.
+CONTAINER_SCRIPT = """
+trap 'exit 0' TERM
+echo "$ORIGIN_BOOT_TEST to stdout"
+echo "$ORIGIN_BOOT_TEST to stderr" >&2
+/bin/busybox sleep 86400 &
+wait
+"""
 
 failed = False
 
@@ -103,9 +130,9 @@ def judge(boot: int, s: dict[str, list[str]]) -> dict[str, str]:
           "/run/log/journal" in journal and any("/var/log/journal" in line and "No such file" in line
                                                 for line in journal), "; ".join(journal))
     units = s.get("units", [])
-    check("containerd, the guest agent, networkd, resolved and timesyncd are active",
-          units[:5] == ["active"] * 5, " ".join(units[:5]))
-    check("systemd-repart succeeded", "Result=success" in units, " ".join(units[5:]))
+    check("containerd, the supervisor, the guest agent, networkd, resolved and timesyncd are active",
+          units[:6] == ["active"] * 6, " ".join(units[:6]))
+    check("systemd-repart succeeded", "Result=success" in units, " ".join(units[6:]))
     containerd = s.get("containerd", [])
     check("containerd answers (ctr version)",
           "Server:" in containerd and any(line.strip().startswith("Version:") for line in containerd))
@@ -119,13 +146,39 @@ def judge(boot: int, s: dict[str, list[str]]) -> dict[str, str]:
     return {"var": var[1] if len(var) > 1 else "", "kernel": kernel[0] if kernel else ""}
 
 
-def wait_for(path: Path, marker: str, count: int, qemu: subprocess.Popen) -> bool:
-    deadline = time.monotonic() + BOOT_TIMEOUT
+def wait_for(path: Path, pattern: str, count: int, qemu: subprocess.Popen, timeout: int = BOOT_TIMEOUT) -> bool:
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and qemu.poll() is None:
-        if path.exists() and path.read_text(errors="replace").count(marker) >= count:
+        if path.exists() and len(re.findall(pattern, path.read_text(errors="replace"))) >= count:
             return True
         time.sleep(1)
     return False
+
+
+def container_config(image: str, marker: str) -> dict:
+    """The image config of the test: schema version 1's fields."""
+    return {"image": image, "command": ["/bin/busybox", "sh", "-c"], "args": [CONTAINER_SCRIPT],
+            "env": {"ORIGIN_BOOT_TEST": marker}}
+
+
+def check_container(boot: int, console: Path, marker: str, metadata: Metadata, qemu: subprocess.Popen) -> None:
+    print(f"The container, boot {boot}:")
+    for stream in ("stdout", "stderr"):
+        # The supervisor's own line, "<time>Z stdout: ...": the journal, which
+        # this test forwards to the console too, has the text in another form.
+        line = rf"\dZ {stream}: {marker} to {stream}\b"
+        check(f"the container's {stream} is on the serial console", wait_for(console, line, boot, qemu, 120))
+    check("the metadata stub served the image config for a session token", metadata.configs_served >= boot,
+          "; ".join(metadata.requests))
+
+
+def metadata_netdev(port: int) -> str:
+    """A network of its own for 169.254.169.254, where QEMU relays each
+    connection to port 80 to the metadata stub. restrict=on: nothing else is
+    reachable through it, and its DHCP offers no route and no DNS server."""
+    relay = shlex.join([sys.executable, str(HERE / "boot_services.py"), "relay", str(port)])
+    return ("user,id=metadata,ipv4=on,ipv6=off,restrict=on,net=169.254.169.0/24,"
+            f"guestfwd=tcp:169.254.169.254:80-cmd:{relay.replace(',', ',,')}")
 
 
 def agent(sock: Path) -> Agent:
@@ -183,11 +236,19 @@ def main() -> None:
     vars_fd = work / "vars.fd"
     vars_fd.write_bytes(Path(OVMF_VARS).read_bytes())
 
+    marker = f"origin-boot-test-{secrets.token_hex(8)}"
+    registry = Registry(TestImage(static_busybox()), HOST, work)
+    metadata = Metadata(container_config(registry.name, marker))
+    registry.start()
+    metadata.start()
+
     smbios: list[str] = []
     for unit in UNITS:
         smbios += credential(f"systemd.extra-unit.{unit}", (HERE / "boot-test" / unit).read_bytes())
     smbios += credential("systemd.unit-dropin.multi-user.target~50-origin-boot-test",
                          b"[Unit]\nWants=origin-boot-wait.service\n")
+    smbios += credential(REGISTRY_CA, registry.ca)
+    smbios += credential("systemd.unit-dropin.containerd.service~50-origin-boot-test", CONTAINERD_DROPIN.encode())
     # The journal on the serial console too, for the log of a failed test.
     smbios += ["-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra="
                "systemd.journald.forward_to_console=1"]
@@ -206,6 +267,7 @@ def main() -> None:
         "-chardev", f"file,id=check,path={report}",
         "-device", "virtserialport,chardev=check,name=org.origincloud.boot-check",
         "-device", "virtio-rng-pci",
+        "-netdev", metadata_netdev(metadata.port), "-device", "virtio-net-pci,netdev=metadata",
         *smbios,
     ])
     seconds = ""
@@ -222,6 +284,7 @@ def main() -> None:
             text = report.read_text(errors="replace")
             this = text.split("ORIGIN-BOOT-CHECK-BEGIN")[-1].split("ORIGIN-BOOT-CHECK-END")[0]
             results.append(judge(boot, sections(this)))
+            check_container(boot, console, marker, metadata, qemu)
             if boot == 1:
                 check_agent(sock)
                 print("Reboot, through the guest agent:")
@@ -245,6 +308,9 @@ def main() -> None:
             print(log)
             print("Checks' output:")
             print(report.read_text(errors="replace") if report.exists() else "(none)")
+            for name, server in (("registry", registry), ("metadata stub", metadata)):
+                print(f"Requests to the {name}:")
+                print("\n".join(server.requests) or "(none)")
         print("::endgroup::")
     finally:
         if qemu.poll() is None:

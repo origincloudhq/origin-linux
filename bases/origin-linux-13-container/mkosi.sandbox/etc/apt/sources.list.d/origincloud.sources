@@ -1,0 +1,11 @@
+# Only for the build (mkosi.sandbox/ is not part of the image, which has no
+# apt): where origin-container-supervisor comes from. Key: Origin Cloud Release
+# <release@origincloud.eu>, FEE6FD74A88C5DB8959F5A1B0BE6AF842E0B034A;
+# mkosi.conf puts the keyring here. preferences.d/origincloud.pref says which
+# version is installed.
+Types: deb
+URIs: https://packages.origincloud.eu/apt
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/origincloud-archive-keyring.gpg

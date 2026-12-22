@@ -70,9 +70,11 @@ scripts/check-image.sh "$raw" "$image"
 epoch=$(sed -n 's/^SourceDateEpoch=//p' mkosi.conf.d/10-snapshot.conf)
 snapshot=$(sed -n 's/^Snapshot=//p' mkosi.conf.d/10-snapshot.conf)
 sbom_args=(--name "$image" --snapshot "$snapshot" --epoch "$epoch")
-if [ -n "$flavor" ] && [ -f "mkosi.profiles/$flavor/sbom-origins" ]; then
-    sbom_args+=(--origins "mkosi.profiles/$flavor/sbom-origins")
-fi
+for origins in "bases/$base/sbom-origins" ${flavor:+"mkosi.profiles/$flavor/sbom-origins"}; do
+    if [ -f "$origins" ]; then
+        sbom_args+=(--origins "$origins")
+    fi
+done
 scripts/sbom.py generate "${sbom_args[@]}" "${manifests[@]}" >"$out/$image.spdx.json"
 
 qemu-img convert -f raw -O qcow2 -c "$raw" "$out/$image.qcow2"

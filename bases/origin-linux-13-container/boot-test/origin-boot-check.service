@@ -31,7 +31,7 @@ ExecStart=-/usr/bin/findmnt --noheadings --output TARGET,FSTYPE /etc/machine-id
 ExecStart=-/usr/bin/echo "== journal"
 ExecStart=-/usr/bin/ls -d /run/log/journal /var/log/journal
 ExecStart=-/usr/bin/echo "== units"
-ExecStart=-/usr/bin/systemctl is-active containerd.service qemu-guest-agent.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service
+ExecStart=-/usr/bin/systemctl is-active containerd.service origin-container-supervisor.service qemu-guest-agent.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service
 ExecStart=-/usr/bin/systemctl show --property=Result systemd-repart.service
 ExecStart=-/usr/bin/echo "== containerd"
 ExecStart=-/usr/bin/ctr version

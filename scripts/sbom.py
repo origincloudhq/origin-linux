@@ -2,13 +2,14 @@
 """SPDX SBOM of an image: its installed packages and their versions.
 
     sbom.py generate --name IMAGE --snapshot SNAPSHOT --epoch EPOCH
-                     [--origins FILE] MANIFEST...
+                     [--origins FILE]... MANIFEST...
         Write an SPDX 2.3 JSON document to stdout, made from mkosi's JSON
         manifests: the image's, and its initrd's if the base builds its own
         (the packages of both, each once). The output depends only on its
         inputs: the same package set gives the same document. Packages are
-        Debian's, except those named in the origins file (a flavor's
-        sbom-origins: "<package> <purl namespace> <supplier>" per line).
+        Debian's, except those named in the origins files (the base's
+        and the flavor's sbom-origins: "<package> <purl namespace> <supplier>"
+        per line).
     sbom.py packages SBOM
         Print "name version architecture" per package of an SBOM, sorted;
         the scheduled workflow compares releases by this list.
@@ -39,9 +40,9 @@ def purl(pkg: dict[str, str], namespace: str) -> str:
     return f"pkg:deb/{namespace}/{name}@{version}?arch={pkg['architecture']}{distro}"
 
 
-def read_origins(path: str | None) -> dict[str, tuple[str, str]]:
+def read_origins(paths: list[str]) -> dict[str, tuple[str, str]]:
     origins = {}
-    if path:
+    for path in paths:
         with open(path) as f:
             for line in f:
                 line = line.split("#", 1)[0].strip()
@@ -142,7 +143,7 @@ def main() -> None:
     gen.add_argument("--name", required=True)
     gen.add_argument("--snapshot", required=True)
     gen.add_argument("--epoch", type=int, required=True)
-    gen.add_argument("--origins")
+    gen.add_argument("--origins", action="append", default=[])
     gen.add_argument("manifest", nargs="+")
     gen.set_defaults(func=generate)
     pkgs = sub.add_parser("packages")
