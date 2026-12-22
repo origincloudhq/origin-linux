@@ -44,7 +44,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            debian-archive-keyring cloud-image-utils cryptsetup-bin ovmf qemu-system-x86 \
+            busybox-static debian-archive-keyring cloud-image-utils cryptsetup-bin ovmf qemu-system-x86 \
             qemu-utils zstd
           git init --quiet /opt/mkosi
           git -C /opt/mkosi fetch --quiet --depth 1 "$MKOSI_REPOSITORY" "$MKOSI_COMMIT"

@@ -153,7 +153,14 @@ check "/var is the state partition" \
     grep -qsE "^PARTUUID=$state_uuid\s+/var\s+ext4\s" "$r/etc/fstab"
 check "/etc is up to date with /usr (/etc/.updated)" grep -qs '^TIMESTAMP_NSEC=' "$r/etc/.updated"
 
-for unit in containerd.service qemu-guest-agent.service systemd-networkd.service \
+# The package from outside Debian, in the version its pin names.
+pin=$(sed -n 's/^Pin: version //p' "$here/../bases/$base/mkosi.sandbox/etc/apt/preferences.d/origincloud.pref")
+installed=$(awk '/^Package: / { p = $2 } /^Version: / && p == "origin-container-supervisor" { print $2 }' \
+    "$r/var/lib/dpkg/status")
+check "origin-container-supervisor is the pinned version ($pin)" \
+    test -n "$pin" -a "$installed" = "$pin"
+
+for unit in containerd.service origin-container-supervisor.service qemu-guest-agent.service systemd-networkd.service \
     systemd-resolved.service systemd-timesyncd.service; do
     check "$unit enabled" bash -c 'systemctl --root="$0" is-enabled --quiet "$1"' "$r" "$unit"
 done

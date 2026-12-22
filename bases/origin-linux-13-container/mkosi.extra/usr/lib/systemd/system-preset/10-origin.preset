@@ -5,5 +5,6 @@ enable systemd-networkd.service
 enable systemd-resolved.service
 enable systemd-timesyncd.service
 enable containerd.service
+enable origin-container-supervisor.service
 enable qemu-guest-agent.service
 enable fstrim.timer

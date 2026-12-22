@@ -10,9 +10,9 @@ current, and built reproducibly. It comes in two flavors:
   nothing beyond that. It is the base for the images Origin builds on top of
   it: the standard flavor, and Kubernetes nodes.
 
-A second base, `origin-linux-13-container`, is a container OS: it runs OCI
-containers with containerd and nothing else, from a read-only root without a
-shell ([The container image](#the-container-image-origin-linux-13-container)).
+A second base, `origin-linux-13-container`, is a container OS: it runs the one
+OCI container its configuration names, with containerd and nothing else, from a
+read-only root without a shell ([The container image](#the-container-image-origin-linux-13-container)).
 The rest of this section, and the next, describe the images above.
 
 **Origin Linux boots exactly like stock Debian.** It uses the same datasource
@@ -194,6 +194,8 @@ To add a base `origin-linux-13-example`, create
 |---|---|
 | `mkosi.conf` | The base's settings: `Format=`, `Bootable=`, `[Content]` `Packages=`, ... Not the shared ones. |
 | `mkosi.extra/`, `mkosi.repart/`, `mkosi.postinst.d/`, `mkosi.finalize.d/` | Its files, partitions and scripts, as mkosi reads them. Its finalize scripts run before the shared ones. |
+| `mkosi.sandbox/` | Optional. APT sources and version pins used while building, when the base installs packages from outside Debian (`origin-linux-13-container` does). Not part of the image. |
+| `sbom-origins` | Optional. The packages that don't come from Debian, with their supplier, for the SBOM. They are in `Packages=` too. |
 | `finalize-disk.sh` | Optional. Run by `scripts/build.sh` on the disk mkosi wrote (`origin-linux-13-minimal` installs GRUB there). |
 | `check-image.sh` | Its build checks, sourced first by `scripts/check-image.sh` with the image file in `$img`. It mounts the image's root file system read-only at `$r`, and defines `base_cleanup` to unmount it. |
 | `guest-checks.sh` | Checks in a booted instance, run as root by `scripts/boot-test.sh`. Prints `machine-id=...` and `kernel=...`. |
@@ -206,10 +208,23 @@ CI and the scheduled workflow pick it up from there.
 
 ## The container image: `origin-linux-13-container`
 
-`origin-linux-13-container` runs OCI containers with containerd, and nothing
-else. Nobody logs in to it: there is no shell, no package manager, no SSH and
-no cloud-init. It is updated by replacing the image, never in place. What
-starts the containers is not part of this image.
+`origin-linux-13-container` runs one OCI container, the one the instance's
+configuration names, with containerd, and nothing else. Nobody logs in to it:
+there is no shell, no package manager, no SSH and no cloud-init. It is updated
+by replacing the image, never in place.
+
+[`origin-container-supervisor`](https://github.com/origincloudhq/container-supervisor)
+starts the container. At boot it reads the instance's image configuration from
+the metadata service (`GET /origin/v1/image-config`), pulls the image it names
+through containerd, over HTTPS only, runs it and restarts it as its restart
+policy says. The container's output, and what the supervisor has to say, such
+as why it doesn't start a container, go to the serial console (`ttyS0`) and the
+container's output also to the journal. Its README describes the configuration
+in full.
+
+Version 0.1.0, the one pinned now, doesn't support references to secrets and to
+objects in buckets yet, nor `registryCredentials`: it starts nothing for a
+configuration that has one, and names the field on the console.
 
 ### What it contains
 
@@ -220,6 +235,7 @@ starts the containers is not part of this image.
 | `systemd-resolved`, `systemd-timesyncd` | DNS and time. The network is systemd-networkd's (part of `systemd`), by DHCP on every Ethernet interface. |
 | `systemd-boot-efi`, `systemd-repart` | The UEFI stub of the UKI and systemd-boot; `systemd-repart` creates the state partition at the first boot. `bootctl` and `ukify` (`systemd-boot`, `systemd-ukify`) run from mkosi's tools tree at build time and are not in the image. |
 | `containerd`, `runc` | The container runtime. |
+| `origin-container-supervisor` | Runs the instance's container (above). The one package that isn't Debian's: from `packages.origincloud.eu`, at a pinned version (below). |
 | `e2fsprogs`, `xfsprogs` | File systems for the state partition and for volumes. |
 | `ca-certificates` | To pull images over TLS. |
 | `qemu-guest-agent` | Shutdown and freezing the file systems for snapshots, nothing else (below). |
@@ -227,6 +243,21 @@ starts the containers is not part of this image.
 
 No recommends, no documentation, no translations or locales, as in every
 image.
+
+### The supervisor's version
+
+`mkosi.sandbox/etc/apt/preferences.d/origincloud.pref` pins the exact version
+of `origin-container-supervisor`, and lets nothing else be installed from
+`packages.origincloud.eu`. The repository is verified against the archive
+keyring the minimal image ships. A build never picks up a newer version by
+itself, and fails if the repository doesn't have the pinned one;
+`check-image.sh` checks that the pinned version is what was installed.
+
+**A person changes the pin**, in a pull request: the scheduled workflow moves
+only the Debian snapshot and the flavors' pins, not this one. The supervisor
+decides which configurations an instance accepts, so a new version goes
+through CI's boot test and a review first. Once it is on `main`, the next
+scheduled run releases the image, because its package list has changed.
 
 ### What it leaves out, and why
 
@@ -326,9 +357,21 @@ reads that port and checks:
 - `/bin/sh`, `bash`, `dash` and `busybox` don't exist;
 - `/var` is ext4 on the state partition, which reaches the end of the disk;
   `/run`, `/tmp` and `/etc/machine-id` are tmpfs, the journal is in `/run`;
-- containerd, the guest agent, systemd-networkd, -resolved and -timesyncd
-  are active, and containerd answers `ctr version`;
+- containerd, the supervisor, the guest agent, systemd-networkd, -resolved and
+  -timesyncd are active, and containerd answers `ctr version`;
 - DHCP brought the network up, and a DNS lookup works.
+
+A container runs end to end, at both boots. The test (`boot_services.py`)
+serves a small image, a static busybox, from a registry of its own, and stubs
+the metadata service at `169.254.169.254`, on a second network card: the session
+token, and the image configuration, which it answers only with a token (`401`
+without one) and which names that image. The test then waits for the
+container's output, from stdout and stderr, on ttyS0. The supervisor pulls over
+HTTPS only and has no setting to weaken that, so the instance has to trust the
+registry's certificate, which is made for each run: it is one more system
+credential, and a drop-in for `containerd.service`, passed the same way, sets
+`SSL_CERT_FILE` to it. The released image trusts Debian's CA certificates and
+nothing else.
 
 It reads the kernel's output from the serial console (ttyS0), and talks to
 the guest agent from the host: `guest-ping` and `guest-fsfreeze-status` are
@@ -340,7 +383,7 @@ file system), and shuts it down through the guest agent.
 Building and testing it locally is the same as for the other images:
 
 ```sh
-sudo apt-get install cryptsetup-bin zstd   # besides the packages above
+sudo apt-get install busybox-static cryptsetup-bin openssl zstd   # besides the packages above
 sudo env PATH=/opt/mkosi/bin:$PATH scripts/build.sh origin-linux-13-container
 scripts/boot-test.sh out/origin-linux-13-container/origin-linux-13-container.qcow2
 ```
@@ -528,7 +571,9 @@ released, which releases every image built on that base, or when its last releas
 30 days old. It first commits the new pins to `main` and tags that
 commit, so a tag always rebuilds what it released. The new pins travel between
 its jobs as a patch, which `scripts/apply-pins.sh` applies only if it changes
-nothing but the snapshot, the flavors' `versions.lock` and their keyrings.
+nothing but the snapshot, the flavors' `versions.lock` and their keyrings. The
+container image's supervisor is not among them: a person moves
+[its pin](#the-supervisors-version).
 
 Flavor images are tagged and released the same way: `kubernetes-1-36-20261215`
 releases `kubernetes-1-36-amd64.qcow2`, its SBOM and `SHA256SUMS`, and the

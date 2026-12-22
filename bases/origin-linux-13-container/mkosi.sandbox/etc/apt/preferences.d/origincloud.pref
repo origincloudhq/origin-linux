@@ -1,0 +1,12 @@
+Explanation: The version of origin-container-supervisor in the image. A person
+Explanation: changes it here, in a pull request; the scheduled workflow does
+Explanation: not. If the repository doesn't have this version, the build fails.
+Package: origin-container-supervisor
+Pin: version 0.1.0
+Pin-Priority: 1001
+
+Explanation: Nothing else is ever installed from packages.origincloud.eu, and
+Explanation: no other version of the supervisor.
+Package: *
+Pin: release o=Origin Cloud
+Pin-Priority: -1

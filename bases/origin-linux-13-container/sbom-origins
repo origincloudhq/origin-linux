@@ -1,0 +1,3 @@
+# Packages of this base that don't come from Debian, for the SBOM
+# (scripts/sbom.py): <package> <purl namespace> <supplier>
+origin-container-supervisor origincloud Origin Cloud
