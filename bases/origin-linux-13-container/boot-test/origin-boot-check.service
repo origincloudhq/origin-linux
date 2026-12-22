@@ -21,7 +21,7 @@ ExecStart=-/usr/bin/cat /sys/block/dm-0/dm/name /sys/block/dm-0/dm/uuid
 ExecStart=-/usr/bin/echo "== shells"
 ExecStart=-/usr/bin/ls /bin/sh /usr/bin/sh /bin/bash /usr/bin/bash /usr/bin/dash /usr/bin/busybox
 ExecStart=-/usr/bin/echo "== var"
-ExecStart=-/usr/bin/findmnt --noheadings --output FSTYPE,UUID /var
+ExecStart=-/usr/bin/findmnt --noheadings --output FSTYPE,UUID,PARTUUID /var
 ExecStart=-/usr/bin/echo "== disk"
 ExecStart=-/usr/bin/lsblk --bytes --noheadings --raw --output NAME,START,SIZE,PARTLABEL /dev/vda
 ExecStart=-/usr/bin/echo "== volatile"
@@ -32,7 +32,7 @@ ExecStart=-/usr/bin/echo "== journal"
 ExecStart=-/usr/bin/ls -d /run/log/journal /var/log/journal
 ExecStart=-/usr/bin/echo "== units"
 ExecStart=-/usr/bin/systemctl is-active containerd.service origin-container-supervisor.service qemu-guest-agent.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service
-ExecStart=-/usr/bin/systemctl show --property=Result systemd-repart.service
+ExecStart=-/usr/bin/systemctl show --property=Result,InactiveExitTimestampMonotonic,ActiveEnterTimestampMonotonic systemd-repart.service
 ExecStart=-/usr/bin/echo "== containerd"
 ExecStart=-/usr/bin/ctr version
 ExecStart=-/usr/bin/echo "== network"

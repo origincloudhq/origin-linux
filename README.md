@@ -317,7 +317,11 @@ signs the UKI yet: Secure Boot is a separate step.)
 The image is three partitions. At the first boot `systemd-repart` (with
 `/usr/lib/repart.d/50-state.conf`) adds partition 4 over the rest of the
 disk, formats it ext4 and mounts it at `/var` (`/etc/fstab`, by its fixed
-PARTUUID); later boots find it and grow it if the disk has grown.
+PARTUUID); later boots find it and grow it if the disk has grown. That can
+take minutes on a slow disk, so the boot waits for the partition without a
+timeout (`x-systemd.device-timeout=infinity`), and `systemd-repart` doesn't
+discard the new partition first (`--discard=no`, in
+`/usr/lib/systemd/system/systemd-repart.service.d/50-origin.conf`).
 `/var/lib/containerd` (images and containers) and `/var/lib/origin` are on it,
 and survive a reboot.
 
@@ -360,6 +364,11 @@ reads that port and checks:
 - containerd, the supervisor, the guest agent, systemd-networkd, -resolved and
   -timesyncd are active, and containerd answers `ctr version`;
 - DHCP brought the network up, and a DNS lookup works.
+
+`systemd-repart` is quick on the test's disk, so the test holds it for 120 s
+at each boot, with a drop-in passed the same way: longer than the 90 s systemd
+waits for a device by default. The boot must still reach the checks, with the
+state partition at `/var`.
 
 A container runs end to end, at both boots. The test (`boot_services.py`)
 serves a small image, a static busybox, from a registry of its own, and stubs

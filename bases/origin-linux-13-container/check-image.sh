@@ -151,6 +151,13 @@ check "systemd-repart runs at boot" bash -c '
     [ -e "$0/usr/lib/systemd/system/sysinit.target.wants/systemd-repart.service" ]' "$r"
 check "/var is the state partition" \
     grep -qsE "^PARTUUID=$state_uuid\s+/var\s+ext4\s" "$r/etc/fstab"
+check "/var waits for systemd-repart without a timeout" \
+    grep -qsE "^PARTUUID=$state_uuid\s+/var\s+ext4\s+(\S+,)?x-systemd\.device-timeout=infinity(,|\s)" "$r/etc/fstab"
+check "systemd-repart runs as packaged, but with --discard=no" bash -c '
+    units=$0/usr/lib/systemd/system
+    packaged=$(grep "^ExecStart=" "$units/systemd-repart.service") &&
+    ours=$(grep "^ExecStart=." "$units/systemd-repart.service.d/50-origin.conf") &&
+    [ "$ours" = "$packaged --discard=no" ]' "$r"
 check "/etc is up to date with /usr (/etc/.updated)" grep -qs '^TIMESTAMP_NSEC=' "$r/etc/.updated"
 
 # The package from outside Debian, in the version its pin names.
