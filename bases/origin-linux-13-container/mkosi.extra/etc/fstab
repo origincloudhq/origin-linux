@@ -3,4 +3,7 @@
 # partition UUID). /var/lib/containerd and /var/lib/origin are on it. The root
 # file system (erofs under dm-verity) is found by the initrd, and mounted
 # read-only.
-PARTUUID=507f645f-8819-4f3e-a97a-c676d4e3858b	/var	ext4	defaults,x-systemd.after=systemd-repart.service,x-systemd.growfs	0	2
+# device-timeout=infinity: the partition's device appears only once repart has
+# created it, which can take minutes on a slow disk, and repart has no timeout
+# itself. systemd's default of 90 s would fail /var, and with it the boot.
+PARTUUID=507f645f-8819-4f3e-a97a-c676d4e3858b	/var	ext4	defaults,x-systemd.after=systemd-repart.service,x-systemd.device-timeout=infinity,x-systemd.growfs	0	2

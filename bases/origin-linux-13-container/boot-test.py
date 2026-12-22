@@ -26,6 +26,12 @@ test passes it as one more system credential, with a drop-in that has
 containerd, which does the pull, read it (SSL_CERT_FILE). The image has no
 setting for this and is not changed.
 
+systemd-repart, which creates the state partition for /var, takes minutes on a
+slow disk and a moment on the test's. One more drop-in holds it for
+REPART_DELAY seconds, longer than the 90 s systemd waits for a device by
+default: the boot has to wait for /var, not fail. (The credentials are the
+virtual machine's, so the second boot is held too.)
+
 Needs /dev/kvm, qemu-system-x86_64, qemu-img, OVMF, openssl and a static
 busybox (busybox-static).
 """
@@ -49,6 +55,10 @@ from qga import Agent, AgentError  # noqa: E402
 BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", "300"))
 OVMF_CODE = os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd")
 OVMF_VARS = os.environ.get("OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd")
+# Seconds systemd-repart is held at boot: more than DefaultDeviceTimeoutSec (90 s).
+REPART_DELAY = 120
+REPART_DROPIN = f"[Service]\nExecStartPre=/usr/bin/sleep {REPART_DELAY}\n"
+STATE_CONF = HERE / "mkosi.extra/usr/lib/repart.d/50-state.conf"
 DISK_BYTES = 8 * 1024**3
 UNITS = ("origin-boot-wait.service", "origin-boot-check.service")
 REFUSED = ("guest-exec", "guest-exec-status", "guest-file-open", "guest-file-read",
@@ -117,6 +127,8 @@ def judge(boot: int, s: dict[str, list[str]]) -> dict[str, str]:
           "; ".join(shells))
     var = (s.get("var") or [""])[0].split()
     check("/var is ext4", var[:1] == ["ext4"], " ".join(var))
+    state_uuid = re.search(r"^UUID=(\S+)$", STATE_CONF.read_text(), re.M)[1]
+    check("/var is the state partition", var[2:] == [state_uuid], " ".join(var))
     disk = {line.split()[0]: line.split() for line in s.get("disk", []) if line.split()}
     state = next((v for v in disk.values() if v[3:4] == ["state"]), None)
     end = int(state[1]) * 512 + int(state[2]) if state else 0
@@ -133,6 +145,10 @@ def judge(boot: int, s: dict[str, list[str]]) -> dict[str, str]:
     check("containerd, the supervisor, the guest agent, networkd, resolved and timesyncd are active",
           units[:6] == ["active"] * 6, " ".join(units[:6]))
     check("systemd-repart succeeded", "Result=success" in units, " ".join(units[6:]))
+    repart = dict(line.split("=", 1) for line in units[6:] if "=" in line)
+    held = (int(repart.get("ActiveEnterTimestampMonotonic") or 0)
+            - int(repart.get("InactiveExitTimestampMonotonic") or 0)) / 1e6
+    check(f"systemd-repart was held for {REPART_DELAY}s", held >= REPART_DELAY, f"{held:.1f}s")
     containerd = s.get("containerd", [])
     check("containerd answers (ctr version)",
           "Server:" in containerd and any(line.strip().startswith("Version:") for line in containerd))
@@ -249,6 +265,7 @@ def main() -> None:
                          b"[Unit]\nWants=origin-boot-wait.service\n")
     smbios += credential(REGISTRY_CA, registry.ca)
     smbios += credential("systemd.unit-dropin.containerd.service~50-origin-boot-test", CONTAINERD_DROPIN.encode())
+    smbios += credential("systemd.unit-dropin.systemd-repart.service~50-origin-boot-test", REPART_DROPIN.encode())
     # The journal on the serial console too, for the log of a failed test.
     smbios += ["-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra="
                "systemd.journald.forward_to_console=1"]
@@ -275,12 +292,13 @@ def main() -> None:
     try:
         print(f"::group::Boot {image} (UEFI)")
         for boot in (1, 2):
-            if not wait_for(report, "ORIGIN-BOOT-CHECK-END", boot, qemu):
-                check(f"boot {boot}: the checks in the instance reported within {BOOT_TIMEOUT}s", False)
+            if not wait_for(report, "ORIGIN-BOOT-CHECK-END", boot, qemu, BOOT_TIMEOUT + REPART_DELAY):
+                check(f"boot {boot}: the checks in the instance reported within {BOOT_TIMEOUT + REPART_DELAY}s", False)
                 break
             if boot == 1:
                 seconds = f"{time.monotonic() - start:.1f}"
-                print(f"ok    boot finished, checks reported after {seconds}s")
+                print(f"ok    boot finished, checks reported after {seconds}s "
+                      f"(systemd-repart held for {REPART_DELAY}s)")
             text = report.read_text(errors="replace")
             this = text.split("ORIGIN-BOOT-CHECK-BEGIN")[-1].split("ORIGIN-BOOT-CHECK-END")[0]
             results.append(judge(boot, sections(this)))
@@ -319,7 +337,7 @@ def main() -> None:
         subprocess.run(["rm", "-rf", str(work)])
 
     summary = (f"### Boot test: {image} ({img.name})\n\n| Firmware | Power-on to checks | Kernel |\n"
-               f"|---|---|---|\n| UEFI | {seconds or 'failed'} s | "
+               f"|---|---|---|\n| UEFI | {seconds or 'failed'} s (systemd-repart held for {REPART_DELAY} s) | "
                f"{results[0]['kernel'] if results else ''} |\n")
     print(summary)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
