@@ -222,9 +222,10 @@ as why it doesn't start a container, go to the serial console (`ttyS0`) and the
 container's output also to the journal. Its README describes the configuration
 in full.
 
-The image pins version 0.2.0. It fetches the secrets the configuration refers
+The image pins version 0.2.1. It fetches the secrets the configuration refers
 to (in `env`, `files` and `registryCredentials`) and the bucket objects in
 `files` with the instance's service account, at every start of the container.
+Version 0.2.0 started no image of four or more layers.
 
 ### What it contains
 
@@ -371,12 +372,13 @@ waits for a device by default. The boot must still reach the checks, with the
 state partition at `/var`.
 
 A container runs end to end, at both boots. The test (`boot_services.py`)
-serves a small image, a static busybox, from a registry of its own, and stubs
-the metadata service at `169.254.169.254`, on a second network card: the session
-token, and the image configuration, which it answers only with a token (`401`
-without one) and which names that image. The test then waits for the
-container's output, from stdout and stderr, on ttyS0. The supervisor pulls over
-HTTPS only and has no setting to weaken that, so the instance has to trust the
+serves a small image, a static busybox in eight layers, from a registry of its
+own, and stubs the metadata service at `169.254.169.254`, on a second network
+card: the session token, and the image configuration, which it answers only with
+a token (`401` without one) and which names that image. The test then waits for
+the container's output, from stdout and stderr, on ttyS0, and for the container
+to find a file from each of the image's layers. The supervisor pulls over HTTPS
+only and has no setting to weaken that, so the instance has to trust the
 registry's certificate, which is made for each run: it is one more system
 credential, and a drop-in for `containerd.service`, passed the same way, sets
 `SSL_CERT_FILE` to it. The released image trusts Debian's CA certificates and

@@ -39,6 +39,10 @@ MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 CONFIG = "application/vnd.oci.image.config.v1+json"
 LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
 
+# The layers of the test's image. Mounting an image gets harder with their
+# number: supervisor 0.2.0 started none of four or more.
+LAYERS = 8
+
 
 def digest(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
@@ -52,29 +56,39 @@ def static_busybox() -> bytes:
     return data
 
 
-class TestImage:
-    """An OCI image of one file, /bin/busybox."""
-
-    def __init__(self, busybox: bytes) -> None:
-        tar = io.BytesIO()
-        with tarfile.open(fileobj=tar, mode="w") as t:
-            directory = tarfile.TarInfo("bin")
+def layer_tar(files: dict[str, bytes]) -> bytes:
+    """A layer with these files, each in a directory of the root."""
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as t:
+        for name, data in files.items():
+            directory = tarfile.TarInfo(name.split("/")[0])
             directory.type, directory.mode = tarfile.DIRTYPE, 0o755
             t.addfile(directory)
-            file = tarfile.TarInfo("bin/busybox")
-            file.size, file.mode = len(busybox), 0o755
-            t.addfile(file, io.BytesIO(busybox))
-        layer = gzip.compress(tar.getvalue(), mtime=0)
+            file = tarfile.TarInfo(name)
+            file.size, file.mode = len(data), 0o755
+            t.addfile(file, io.BytesIO(data))
+    return tar.getvalue()
+
+
+class TestImage:
+    """An OCI image of LAYERS layers: /bin/busybox in the bottom one, and in
+    each a file of its own, /layers/<number>, by which the container can tell
+    that it has them all."""
+
+    def __init__(self, busybox: bytes) -> None:
+        tars = [layer_tar({f"layers/{number}": b"", **({"bin/busybox": busybox} if number == 1 else {})})
+                for number in range(1, LAYERS + 1)]
+        layers = [gzip.compress(tar, mtime=0) for tar in tars]
         config = json.dumps({
             "architecture": "amd64", "os": "linux", "config": {},
-            "rootfs": {"type": "layers", "diff_ids": [digest(tar.getvalue())]},
+            "rootfs": {"type": "layers", "diff_ids": [digest(tar) for tar in tars]},
         }).encode()
         self.manifest = json.dumps({
             "schemaVersion": 2, "mediaType": MANIFEST,
             "config": {"mediaType": CONFIG, "digest": digest(config), "size": len(config)},
-            "layers": [{"mediaType": LAYER, "digest": digest(layer), "size": len(layer)}],
+            "layers": [{"mediaType": LAYER, "digest": digest(layer), "size": len(layer)} for layer in layers],
         }).encode()
-        self.blobs = {digest(config): config, digest(layer): layer}
+        self.blobs = {digest(blob): blob for blob in (config, *layers)}
 
 
 class Handler(BaseHTTPRequestHandler):
