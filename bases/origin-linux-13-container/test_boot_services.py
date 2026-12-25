@@ -1,12 +1,15 @@
 """Tests of what the boot test serves to the instance (boot_services.py)."""
 
+import gzip
 import http.client
+import io
 import json
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import urllib.error
@@ -88,6 +91,20 @@ class RegistryTest(unittest.TestCase):
         for blob in [parsed["config"], *parsed["layers"]]:
             data = self.get("/blobs/" + blob["digest"])[0]
             self.assertEqual((bs.digest(data), len(data)), (blob["digest"], blob["size"]))
+
+    def test_the_image_has_its_layers(self) -> None:
+        manifest = json.loads(self.get("/manifests/1")[0])
+        diff_ids = json.loads(self.get("/blobs/" + manifest["config"]["digest"])[0])["rootfs"]["diff_ids"]
+        self.assertGreater(bs.LAYERS, 4)
+        self.assertEqual(len(diff_ids), bs.LAYERS)
+        files: list[str] = []
+        for layer, diff_id in zip(manifest["layers"], diff_ids, strict=True):
+            tar = gzip.decompress(self.get("/blobs/" + layer["digest"])[0])
+            self.assertEqual(bs.digest(tar), diff_id)
+            with tarfile.open(fileobj=io.BytesIO(tar)) as t:
+                files += [member.name for member in t if member.isfile()]
+        self.assertEqual(sorted(files), sorted(
+            ["bin/busybox", *(f"layers/{number}" for number in range(1, bs.LAYERS + 1))]))
 
     def test_it_is_not_trusted_without_its_certificate(self) -> None:
         with self.assertRaises(urllib.error.URLError) as raised:

@@ -17,10 +17,11 @@ judges. The kernel's output is read from the serial console, ttyS0. The
 guest agent is checked from the host: it answers ping, info, fsfreeze and
 shutdown, and refuses guest-exec, guest-file-open and the like.
 
-A container runs end to end: boot_services.py serves a small image from a
-registry of the test's own and stubs the metadata service, whose image config
-names that image. origin-container-supervisor pulls and runs it, and the test
-waits for the container's output on the serial console. The supervisor pulls
+A container runs end to end: boot_services.py serves a small image of several
+layers from a registry of the test's own and stubs the metadata service, whose
+image config names that image. origin-container-supervisor pulls and runs it,
+and the test waits for the container's output on the serial console, which also
+says that the container has every layer's file. The supervisor pulls
 over HTTPS only, so the instance has to trust the registry's certificate: the
 test passes it as one more system credential, with a drop-in that has
 containerd, which does the pull, read it (SSL_CERT_FILE). The image has no
@@ -49,7 +50,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "scripts"))
-from boot_services import Metadata, Registry, TestImage, static_busybox  # noqa: E402
+from boot_services import LAYERS, Metadata, Registry, TestImage, static_busybox  # noqa: E402
 from qga import Agent, AgentError  # noqa: E402
 
 BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", "300"))
@@ -69,11 +70,14 @@ HOST = "10.0.2.2"
 # The registry's certificate in the instance, and what makes containerd trust it.
 REGISTRY_CA = "origin-boot-test.registry-ca"
 CONTAINERD_DROPIN = f"[Service]\nEnvironment=SSL_CERT_FILE=/run/credentials/@system/{REGISTRY_CA}\n"
-# What the test container runs: it writes to both streams, and ends on SIGTERM.
+# What the test container runs: it writes to both streams, counts the image's
+# layers by the file each one has, and ends on SIGTERM.
 CONTAINER_SCRIPT = """
 trap 'exit 0' TERM
 echo "$ORIGIN_BOOT_TEST to stdout"
 echo "$ORIGIN_BOOT_TEST to stderr" >&2
+set -- /layers/*
+echo "$ORIGIN_BOOT_TEST has $# layers"
 /bin/busybox sleep 86400 &
 wait
 """
@@ -184,6 +188,8 @@ def check_container(boot: int, console: Path, marker: str, metadata: Metadata, q
         # this test forwards to the console too, has the text in another form.
         line = rf"\dZ {stream}: {marker} to {stream}\b"
         check(f"the container's {stream} is on the serial console", wait_for(console, line, boot, qemu, 120))
+    check(f"the container has all {LAYERS} layers of its image",
+          wait_for(console, rf"\dZ stdout: {marker} has {LAYERS} layers\b", boot, qemu, 30))
     check("the metadata stub served the image config for a session token", metadata.configs_served >= boot,
           "; ".join(metadata.requests))
 
