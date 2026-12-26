@@ -209,7 +209,8 @@ CI and the scheduled workflow pick it up from there.
 ## The container image: `origin-linux-13-container`
 
 `origin-linux-13-container` runs one OCI container, the one the instance's
-configuration names, with containerd, and nothing else. Nobody logs in to it:
+configuration names, and the sidecars it names beside it, with containerd, and
+nothing else. Nobody logs in to it:
 there is no shell, no package manager, no SSH and no cloud-init. It is updated
 by replacing the image, never in place.
 
@@ -222,10 +223,11 @@ as why it doesn't start a container, go to the serial console (`ttyS0`) and the
 container's output also to the journal. Its README describes the configuration
 in full.
 
-The image pins version 0.2.1. It fetches the secrets the configuration refers
+The image pins version 0.3.0, which knows the configuration's schema versions 1
+to 3: sidecars came with version 2, shipping logs to a log group with version 3.
+It fetches the secrets the configuration refers
 to (in `env`, `files` and `registryCredentials`) and the bucket objects in
 `files` with the instance's service account, at every start of the container.
-Version 0.2.0 started no image of four or more layers.
 
 ### What it contains
 

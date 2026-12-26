@@ -21,7 +21,10 @@ A container runs end to end: boot_services.py serves a small image of several
 layers from a registry of the test's own and stubs the metadata service, whose
 image config names that image. origin-container-supervisor pulls and runs it,
 and the test waits for the container's output on the serial console, which also
-says that the container has every layer's file. The supervisor pulls
+says that the container has every layer's file. A sidecar of the same image
+serves a page on the loopback: the container has to reach it at its start, and
+once more when it is told to stop, at the reboot and at the shutdown, because a
+sidecar outlives the main container. The supervisor pulls
 over HTTPS only, so the instance has to trust the registry's certificate: the
 test passes it as one more system credential, with a drop-in that has
 containerd, which does the pull, read it (SSL_CERT_FILE). The image has no
@@ -70,15 +73,30 @@ HOST = "10.0.2.2"
 # The registry's certificate in the instance, and what makes containerd trust it.
 REGISTRY_CA = "origin-boot-test.registry-ca"
 CONTAINERD_DROPIN = f"[Service]\nEnvironment=SSL_CERT_FILE=/run/credentials/@system/{REGISTRY_CA}\n"
+# The sidecar's port on the loopback, which all containers share.
+SIDECAR_PORT = 8081
 # What the test container runs: it writes to both streams, counts the image's
-# layers by the file each one has, and ends on SIGTERM.
-CONTAINER_SCRIPT = """
-trap 'exit 0' TERM
+# layers by the file each one has, waits until the sidecar answers, and on
+# SIGTERM asks the sidecar once more before it ends.
+CONTAINER_SCRIPT = f"""
+ask() {{ /bin/busybox wget -q -T 5 -O - http://127.0.0.1:{SIDECAR_PORT}/answer; }}
+trap 'echo "$ORIGIN_BOOT_TEST at stop: $(ask)"; exit 0' TERM
 echo "$ORIGIN_BOOT_TEST to stdout"
 echo "$ORIGIN_BOOT_TEST to stderr" >&2
 set -- /layers/*
 echo "$ORIGIN_BOOT_TEST has $# layers"
+until answer=$(ask); do /bin/busybox sleep 1; done
+echo "$ORIGIN_BOOT_TEST at start: $answer"
 /bin/busybox sleep 86400 &
+wait
+"""
+# What the sidecar runs. As PID 1 it would ignore a SIGTERM it doesn't handle.
+SIDECAR_SCRIPT = f"""
+trap 'exit 0' TERM
+/bin/busybox mkdir -p /www
+echo "the sidecar" > /www/answer
+echo "$ORIGIN_BOOT_TEST to stdout"
+/bin/busybox httpd -f -p 127.0.0.1:{SIDECAR_PORT} -h /www &
 wait
 """
 
@@ -176,9 +194,11 @@ def wait_for(path: Path, pattern: str, count: int, qemu: subprocess.Popen, timeo
 
 
 def container_config(image: str, marker: str) -> dict:
-    """The image config of the test: schema version 1's fields."""
+    """The image config of the test: schema version 2, with a sidecar."""
     return {"image": image, "command": ["/bin/busybox", "sh", "-c"], "args": [CONTAINER_SCRIPT],
-            "env": {"ORIGIN_BOOT_TEST": marker}}
+            "env": {"ORIGIN_BOOT_TEST": marker},
+            "sidecars": [{"name": "helper", "image": image, "command": ["/bin/busybox", "sh", "-c"],
+                          "args": [SIDECAR_SCRIPT], "env": {"ORIGIN_BOOT_TEST": marker}}]}
 
 
 def check_container(boot: int, console: Path, marker: str, metadata: Metadata, qemu: subprocess.Popen) -> None:
@@ -190,6 +210,10 @@ def check_container(boot: int, console: Path, marker: str, metadata: Metadata, q
         check(f"the container's {stream} is on the serial console", wait_for(console, line, boot, qemu, 120))
     check(f"the container has all {LAYERS} layers of its image",
           wait_for(console, rf"\dZ stdout: {marker} has {LAYERS} layers\b", boot, qemu, 30))
+    check("the sidecar's output is on the serial console, under its name",
+          wait_for(console, rf"\dZ helper/stdout: {marker} to stdout\b", boot, qemu, 30))
+    check("the container reaches the sidecar on the loopback",
+          wait_for(console, rf"\dZ stdout: {marker} at start: the sidecar\b", boot, qemu, 60))
     check("the metadata stub served the image config for a session token", metadata.configs_served >= boot,
           "; ".join(metadata.requests))
 
@@ -317,9 +341,6 @@ def main() -> None:
             check("/var is the same file system after the reboot",
                   results[0]["var"] != "" and results[0]["var"] == results[1]["var"],
                   f"{results[0]['var']} then {results[1]['var']}")
-        log = console.read_text(errors="replace")
-        check("kernel output on the serial console (ttyS0)", "Linux version" in log)
-        check("no login prompt on the serial console", not re.search(r"login:\s*$", log, re.M))
         if qemu.poll() is None:
             shutdown(sock, "powerdown")
             try:
@@ -327,6 +348,12 @@ def main() -> None:
                 check("the instance shuts down through the guest agent", True)
             except subprocess.TimeoutExpired:
                 check("the instance shuts down through the guest agent", False, "still running after 120s")
+        log = console.read_text(errors="replace")
+        stops = len(re.findall(rf"\dZ stdout: {marker} at stop: the sidecar\b", log))
+        check("the container still reaches the sidecar while it stops, at the reboot and at the shutdown",
+              stops == 2, f"{stops} times")
+        check("kernel output on the serial console (ttyS0)", "Linux version" in log)
+        check("no login prompt on the serial console", not re.search(r"login:\s*$", log, re.M))
         if failed:
             print("Serial console:")
             print(log)

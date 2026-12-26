@@ -47,7 +47,7 @@ class MetadataTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {
             "imageFamily": "//compute.origincloudapis.eu/imageFamilies/origin-linux-13-container",
-            "schemaVersion": 1, "config": {"image": "registry.example/test:1"}})
+            "schemaVersion": 2, "config": {"image": "registry.example/test:1"}})
         self.assertEqual(self.stub.configs_served, 1)
 
     def test_a_token_needs_a_ttl(self) -> None:
