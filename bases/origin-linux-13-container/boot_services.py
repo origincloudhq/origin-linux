@@ -32,6 +32,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 IMAGE_FAMILY = "//compute.origincloudapis.eu/imageFamilies/origin-linux-13-container"
+# The first schema version with sidecars.
+SCHEMA_VERSION = 2
 REPOSITORY = "origin-boot-test"
 TAG = "1"
 
@@ -175,7 +177,7 @@ class Metadata(Server):
 
     def __init__(self, config: dict) -> None:
         super().__init__()
-        self.body = json.dumps({"imageFamily": IMAGE_FAMILY, "schemaVersion": 1, "config": config}).encode()
+        self.body = json.dumps({"imageFamily": IMAGE_FAMILY, "schemaVersion": SCHEMA_VERSION, "config": config}).encode()
         self.tokens: set[str] = set()
         self.configs_served = 0
 
