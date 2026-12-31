@@ -29,6 +29,11 @@ jobs:
               python3 -m unittest discover -v -s "$dir" -p 'test_*.py'
             fi
           done
+      - name: go
+        run: |
+          for module in bases/*/*/go.mod; do
+            (cd "$(dirname "$module")" && test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./... && go test ./...)
+          done
 
   images:
     runs-on: ubuntu-24.04

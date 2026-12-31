@@ -1,0 +1,36 @@
+{
+  "interfaces": [
+    {"index": 0, "macAddress": "52:54:00:12:34:56", "primary": true, "mtu": 1500,
+     "addresses": [
+       {"address": "10.0.1.5", "prefixLength": 24, "gateway": "10.0.1.1"},
+       {"address": "2001:db8:0:1::5", "prefixLength": 64, "gateway": "2001:db8:0:1::1"}]},
+    {"index": 1, "macAddress": "52:54:00:65:43:21", "primary": false, "mtu": 1400,
+     "addresses": [
+       {"address": "10.1.2.9", "prefixLength": 24, "gateway": "10.1.2.1"},
+       {"address": "2001:db8:0:2::9", "prefixLength": 64, "gateway": "2001:db8:0:2::1"}]}
+  ],
+  "defaultRoute": {"interfaceIndex": 0, "gateways": ["10.0.1.1", "2001:db8:0:1::1"]},
+  "dns": {"interfaceIndex": 0, "servers": ["10.0.1.2"], "searchDomains": ["internal"]},
+  "routingTables": [
+    {"interfaceIndex": 0, "table": 10000, "rulePriority": 10000,
+     "sources": ["10.0.1.5/32", "2001:db8:0:1::5/128"],
+     "routes": [
+       {"destination": "169.254.169.254/32"},
+       {"destination": "10.0.1.2/32"},
+       {"destination": "10.0.1.0/24"},
+       {"destination": "0.0.0.0/0", "gateway": "10.0.1.1"},
+       {"destination": "2001:db8:0:1::/64"},
+       {"destination": "::/0", "gateway": "2001:db8:0:1::1"}]},
+    {"interfaceIndex": 1, "table": 10001, "rulePriority": 10001,
+     "sources": ["10.1.2.9/32", "2001:db8:0:2::9/128"],
+     "routes": [
+       {"destination": "10.1.2.0/24"},
+       {"destination": "0.0.0.0/0", "gateway": "10.1.2.1"},
+       {"destination": "2001:db8:0:2::/64"},
+       {"destination": "::/0", "gateway": "2001:db8:0:2::1"}]}
+  ],
+  "pinnedRoutes": [
+    {"interfaceIndex": 0, "destination": "169.254.169.254/32"},
+    {"interfaceIndex": 0, "destination": "10.0.1.2/32"}
+  ]
+}

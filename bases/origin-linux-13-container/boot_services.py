@@ -4,8 +4,8 @@ and a stub of the metadata service.
 
 Both listen on the host's loopback only. The instance reaches the registry
 through QEMU's user network, whose gateway address is the host, and the
-metadata stub at 169.254.169.254:80 through a second network card: QEMU runs
-this file for each connection there (guestfwd=...-cmd:), and
+metadata stub at 169.254.169.254:80 through its primary network card: QEMU
+runs this file for each connection there (guestfwd=...-cmd:), and
 
     boot_services.py relay PORT
 
@@ -172,11 +172,13 @@ class Registry(Server):
 
 
 class Metadata(Server):
-    """The two paths of the metadata service the supervisor uses: a session
-    token, and the image config, which only a token gets."""
+    """The paths of the metadata service the image uses: a session token, and
+    the image config and the network document, which only a token gets. There is
+    no network document (404) while `network` is None."""
 
-    def __init__(self, config: dict) -> None:
+    def __init__(self, config: dict, network: dict | None = None) -> None:
         super().__init__()
+        self.network = network
         self.body = json.dumps({"imageFamily": IMAGE_FAMILY, "schemaVersion": SCHEMA_VERSION, "config": config}).encode()
         self.tokens: set[str] = set()
         self.configs_served = 0
@@ -194,6 +196,11 @@ class Metadata(Server):
                 return 401, "text/plain", b"no valid token"
             self.configs_served += 1
             return 200, "application/json", self.body
+        if (method, path) == ("GET", "/origin/v1/network"):
+            if headers.get("X-Origincloud-Metadata-Token") not in self.tokens:
+                return 401, "text/plain", b"no valid token"
+            if self.network is not None:
+                return 200, "application/json", json.dumps(self.network).encode()
         return 404, "text/plain", b"not found"
 
 

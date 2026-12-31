@@ -36,6 +36,12 @@ REPART_DELAY seconds, longer than the 90 s systemd waits for a device by
 default: the boot has to wait for /var, not fail. (The credentials are the
 virtual machine's, so the second boot is held too.)
 
+The instance has two network interfaces (boot_network.py), the primary second
+on the bus, and the metadata stub describes them. The first boot has to apply
+the document; at the second it can't be applied, and the instance has to come
+up with the primary alone. Then the image boots once more with one interface,
+on a platform without the document.
+
 Needs /dev/kvm, qemu-system-x86_64, qemu-img, OVMF, openssl and a static
 busybox (busybox-static).
 """
@@ -53,6 +59,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "scripts"))
+import boot_network  # noqa: E402
 from boot_services import LAYERS, Metadata, Registry, TestImage, static_busybox  # noqa: E402
 from qga import Agent, AgentError  # noqa: E402
 
@@ -68,8 +75,6 @@ UNITS = ("origin-boot-wait.service", "origin-boot-check.service")
 REFUSED = ("guest-exec", "guest-exec-status", "guest-file-open", "guest-file-read",
            "guest-get-osinfo", "guest-network-get-interfaces", "guest-set-user-password")
 
-# The host, as the instance sees it: the gateway of QEMU's user network.
-HOST = "10.0.2.2"
 # The registry's certificate in the instance, and what makes containerd trust it.
 REGISTRY_CA = "origin-boot-test.registry-ca"
 CONTAINERD_DROPIN = f"[Service]\nEnvironment=SSL_CERT_FILE=/run/credentials/@system/{REGISTRY_CA}\n"
@@ -87,6 +92,7 @@ set -- /layers/*
 echo "$ORIGIN_BOOT_TEST has $# layers"
 until answer=$(ask); do /bin/busybox sleep 1; done
 echo "$ORIGIN_BOOT_TEST at start: $answer"
+{boot_network.REPORT_SCRIPT}
 /bin/busybox sleep 86400 &
 wait
 """
@@ -128,11 +134,22 @@ def sections(report: str) -> dict[str, list[str]]:
     return result
 
 
-def judge(boot: int, s: dict[str, list[str]]) -> dict[str, str]:
+def check_system(s: dict[str, list[str]], failed_unit: str | None = None) -> None:
+    """The boot finished, and no unit failed but the one that has to."""
+    system = s.get("system", [])
+    if failed_unit is None:
+        check("systemctl is-system-running = running", system[:1] == ["running"], " ".join(system))
+    else:
+        # origin-boot-wait.service is the test's own: "degraded" fails it.
+        failed_units = {line.split()[0] for line in system[1:] if line} - {"origin-boot-wait.service"}
+        check(f"{failed_unit} failed, and nothing else",
+              system[:1] == ["degraded"] and failed_units == {failed_unit}, " ".join(system))
+
+
+def judge(boot: int, s: dict[str, list[str]], failed_unit: str | None = None) -> dict[str, str]:
     """Check one boot's report; returns what the next boot is compared with."""
     print(f"Checks in the instance, boot {boot}:")
-    system = s.get("system", [])
-    check("systemctl is-system-running = running", system[:1] == ["running"], " ".join(system))
+    check_system(s, failed_unit)
     kernel = s.get("kernel", [])
     check("the kernel command line has the root hash", any("roothash=" in line for line in kernel))
     root = (s.get("root") or [""])[0].split()
@@ -176,6 +193,9 @@ def judge(boot: int, s: dict[str, list[str]]) -> dict[str, str]:
           "Server:" in containerd and any(line.strip().startswith("Version:") for line in containerd))
     network = "\n".join(s.get("network", []))
     check("the network came up by DHCP", "DHCPv4" in network and "routable" in network)
+    servers = [line for line in s.get("dns-servers", []) if re.match(r"Link \d+ \(e\S+\): \S", line)]
+    check("one interface has DNS servers, the primary's", len(servers) == 1 and "169.254.169.3" in servers[0],
+          "; ".join(s.get("dns-servers", [])))
     dns = s.get("dns", [])
     check("DNS lookup of deb.debian.org", any(line.startswith("deb.debian.org:") for line in dns),
           "; ".join(dns))
@@ -218,12 +238,25 @@ def check_container(boot: int, console: Path, marker: str, metadata: Metadata, q
           "; ".join(metadata.requests))
 
 
-def metadata_netdev(port: int) -> str:
-    """A network of its own for 169.254.169.254, where QEMU relays each
-    connection to port 80 to the metadata stub. restrict=on: nothing else is
-    reachable through it, and its DHCP offers no route and no DNS server."""
+def check_network(console: Path, marker: str, qemu: subprocess.Popen, start: int = 0) -> boot_network.State:
+    """What the container reports of the instance's network, from the console's
+    position `start` on."""
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and qemu.poll() is None:
+        log = console.read_text(errors="replace")[start:]
+        if re.search(rf"\dZ stdout: {marker} net end\b", log):
+            break
+        time.sleep(1)
+    else:
+        check("the container reports the instance's network", False)
+    return boot_network.State(console.read_text(errors="replace")[start:], marker)
+
+
+def primary_netdev(port: int) -> str:
+    """The primary's network, with 169.254.169.254 in it, where QEMU relays each
+    connection to port 80 to the metadata stub."""
     relay = shlex.join([sys.executable, str(HERE / "boot_services.py"), "relay", str(port)])
-    return ("user,id=metadata,ipv4=on,ipv6=off,restrict=on,net=169.254.169.0/24,"
+    return (f"user,id=primary,ipv4=on,ipv6=on,{boot_network.PRIMARY_NET},"
             f"guestfwd=tcp:169.254.169.254:80-cmd:{relay.replace(',', ',,')}")
 
 
@@ -272,19 +305,94 @@ def shutdown(sock: Path, mode: str) -> None:
     a.close()
 
 
+class Instance:
+    """The image in QEMU, on a disk of its own in `work`."""
+
+    def __init__(self, img: Path, work: Path, networks: list[tuple[str, str]], smbios: list[str]) -> None:
+        """`networks` has a netdev (its id first) and a MAC address for each
+        network card, in their order on the bus."""
+        work.mkdir()
+        self.sock, self.console, self.report = work / "qga.sock", work / "console.log", work / "check.log"
+        disk, vars_fd = work / "disk.qcow2", work / "vars.fd"
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(img), str(disk), "8G"],
+                       check=True)
+        vars_fd.write_bytes(Path(OVMF_VARS).read_bytes())
+        cards: list[str] = []
+        for netdev, mac in networks:
+            name = re.search(r"\bid=(\w+)", netdev)[1]
+            cards += ["-netdev", netdev, "-device", f"virtio-net-pci,netdev={name},mac={mac}"]
+        self.qemu = subprocess.Popen([
+            "qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "2", "-m", "2048",
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={OVMF_CODE}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={vars_fd}",
+            "-display", "none", "-monitor", "none", "-serial", f"file:{self.console}",
+            "-drive", f"if=virtio,format=qcow2,file={disk}",
+            *cards,
+            "-device", "virtio-serial",
+            "-chardev", f"socket,id=qga0,path={self.sock},server=on,wait=off",
+            "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
+            "-chardev", f"file,id=check,path={self.report}",
+            "-device", "virtserialport,chardev=check,name=org.origincloud.boot-check",
+            "-device", "virtio-rng-pci",
+            *smbios,
+        ])
+
+    def sections(self) -> dict[str, list[str]]:
+        """The report of the last boot."""
+        text = self.report.read_text(errors="replace")
+        return sections(text.split("ORIGIN-BOOT-CHECK-BEGIN")[-1].split("ORIGIN-BOOT-CHECK-END")[0])
+
+    def power_down(self) -> None:
+        if self.qemu.poll() is None:
+            shutdown(self.sock, "powerdown")
+            try:
+                self.qemu.wait(120)
+                check("the instance shuts down through the guest agent", True)
+            except subprocess.TimeoutExpired:
+                check("the instance shuts down through the guest agent", False, "still running after 120s")
+
+    def print_logs(self) -> None:
+        for title, path in (("Serial console", self.console), ("Checks' output", self.report)):
+            print(f"{title}:")
+            print(path.read_text(errors="replace") if path.exists() else "(none)")
+
+    def kill(self) -> None:
+        if self.qemu.poll() is None:
+            self.qemu.kill()
+            self.qemu.wait()
+
+
+def boot_single(img: Path, work: Path, metadata: Metadata, marker: str, smbios: list[str]) -> None:
+    """Boot the image with one interface, on a platform that has no network
+    document: it has to start as it did before there was one."""
+    metadata.network = None
+    asked = metadata.requests.count("GET /origin/v1/network -> 404")
+    instance = Instance(img, work, [(primary_netdev(metadata.port), boot_network.PRIMARY_MAC)], smbios)
+    try:
+        if not wait_for(instance.report, "ORIGIN-BOOT-CHECK-END", 1, instance.qemu):
+            check(f"the checks in the instance reported within {BOOT_TIMEOUT}s", False)
+        else:
+            check_system(instance.sections())
+            check("the image asked for the network document, once",
+                  metadata.requests.count("GET /origin/v1/network -> 404") == asked + 1)
+            check("the container runs",
+                  wait_for(instance.console, rf"\dZ stdout: {marker} to stdout\b", 1, instance.qemu, 120))
+            boot_network.judge_single(check, check_network(instance.console, marker, instance.qemu))
+            instance.power_down()
+        if failed:
+            instance.print_logs()
+    finally:
+        instance.kill()
+
+
 def main() -> None:
     img = Path(sys.argv[1]).resolve()
     image = sys.argv[2]
     work = Path(tempfile.mkdtemp())
-    disk, sock, console, report = work / "disk.qcow2", work / "qga.sock", work / "console.log", work / "check.log"
-    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(img), str(disk), "8G"],
-                   check=True)
-    vars_fd = work / "vars.fd"
-    vars_fd.write_bytes(Path(OVMF_VARS).read_bytes())
 
     marker = f"origin-boot-test-{secrets.token_hex(8)}"
-    registry = Registry(TestImage(static_busybox()), HOST, work)
-    metadata = Metadata(container_config(registry.name, marker))
+    registry = Registry(TestImage(static_busybox()), boot_network.HOST, work)
+    metadata = Metadata(container_config(registry.name, marker), boot_network.DOCUMENT)
     registry.start()
     metadata.start()
 
@@ -295,32 +403,26 @@ def main() -> None:
                          b"[Unit]\nWants=origin-boot-wait.service\n")
     smbios += credential(REGISTRY_CA, registry.ca)
     smbios += credential("systemd.unit-dropin.containerd.service~50-origin-boot-test", CONTAINERD_DROPIN.encode())
-    smbios += credential("systemd.unit-dropin.systemd-repart.service~50-origin-boot-test", REPART_DROPIN.encode())
     # The journal on the serial console too, for the log of a failed test.
     smbios += ["-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra="
                "systemd.journald.forward_to_console=1"]
 
     start = time.monotonic()
-    qemu = subprocess.Popen([
-        "qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "2", "-m", "2048",
-        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={OVMF_CODE}",
-        "-drive", f"if=pflash,format=raw,unit=1,file={vars_fd}",
-        "-display", "none", "-monitor", "none", "-serial", f"file:{console}",
-        "-drive", f"if=virtio,format=qcow2,file={disk}",
-        "-netdev", "user,id=net0,ipv4=on,ipv6=on", "-device", "virtio-net-pci,netdev=net0",
-        "-device", "virtio-serial",
-        "-chardev", f"socket,id=qga0,path={sock},server=on,wait=off",
-        "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
-        "-chardev", f"file,id=check,path={report}",
-        "-device", "virtserialport,chardev=check,name=org.origincloud.boot-check",
-        "-device", "virtio-rng-pci",
-        "-netdev", metadata_netdev(metadata.port), "-device", "virtio-net-pci,netdev=metadata",
+    instance = Instance(img, work / "two-interfaces", [
+        # The primary is second: the image has to find it by the document.
+        (f"user,id=further,ipv4=on,ipv6=on,{boot_network.FURTHER_NET}", boot_network.FURTHER_MAC),
+        (primary_netdev(metadata.port), boot_network.PRIMARY_MAC),
+    ], [
         *smbios,
+        *credential("systemd.unit-dropin.systemd-repart.service~50-origin-boot-test", REPART_DROPIN.encode()),
+        *credential("sysctl.extra", boot_network.FORWARDING_SYSCTLS.encode()),
     ])
+    qemu, sock, console, report = instance.qemu, instance.sock, instance.console, instance.report
     seconds = ""
     results: list[dict[str, str]] = []
     try:
         print(f"::group::Boot {image} (UEFI)")
+        booted_at = 0  # where this boot begins on the console
         for boot in (1, 2):
             if not wait_for(report, "ORIGIN-BOOT-CHECK-END", boot, qemu, BOOT_TIMEOUT + REPART_DELAY):
                 check(f"boot {boot}: the checks in the instance reported within {BOOT_TIMEOUT + REPART_DELAY}s", False)
@@ -329,25 +431,24 @@ def main() -> None:
                 seconds = f"{time.monotonic() - start:.1f}"
                 print(f"ok    boot finished, checks reported after {seconds}s "
                       f"(systemd-repart held for {REPART_DELAY}s)")
-            text = report.read_text(errors="replace")
-            this = text.split("ORIGIN-BOOT-CHECK-BEGIN")[-1].split("ORIGIN-BOOT-CHECK-END")[0]
-            results.append(judge(boot, sections(this)))
+            results.append(judge(boot, instance.sections(), None if boot == 1 else "origin-network-config.service"))
             check_container(boot, console, marker, metadata, qemu)
+            print(f"The network, boot {boot}, " + ("from the document:" if boot == 1 else "with a bad document:"))
+            boot_network.judge(check, check_network(console, marker, qemu, booted_at), applied=boot == 1)
+            if boot == 2:
+                check("the log says why nothing was applied",
+                      "routingTables[1]: bad table 254" in console.read_text(errors="replace"))
             if boot == 1:
                 check_agent(sock)
+                metadata.network = boot_network.BAD_DOCUMENT
+                booted_at = len(console.read_text(errors="replace"))
                 print("Reboot, through the guest agent:")
                 shutdown(sock, "reboot")
         if len(results) == 2:
             check("/var is the same file system after the reboot",
                   results[0]["var"] != "" and results[0]["var"] == results[1]["var"],
                   f"{results[0]['var']} then {results[1]['var']}")
-        if qemu.poll() is None:
-            shutdown(sock, "powerdown")
-            try:
-                qemu.wait(120)
-                check("the instance shuts down through the guest agent", True)
-            except subprocess.TimeoutExpired:
-                check("the instance shuts down through the guest agent", False, "still running after 120s")
+        instance.power_down()
         log = console.read_text(errors="replace")
         stops = len(re.findall(rf"\dZ stdout: {marker} at stop: the sidecar\b", log))
         check("the container still reaches the sidecar while it stops, at the reboot and at the shutdown",
@@ -355,18 +456,16 @@ def main() -> None:
         check("kernel output on the serial console (ttyS0)", "Linux version" in log)
         check("no login prompt on the serial console", not re.search(r"login:\s*$", log, re.M))
         if failed:
-            print("Serial console:")
-            print(log)
-            print("Checks' output:")
-            print(report.read_text(errors="replace") if report.exists() else "(none)")
+            instance.print_logs()
             for name, server in (("registry", registry), ("metadata stub", metadata)):
                 print(f"Requests to the {name}:")
                 print("\n".join(server.requests) or "(none)")
         print("::endgroup::")
+        print(f"::group::Boot {image} with one interface, without a network document")
+        boot_single(img, work / "one-interface", metadata, marker, smbios)
+        print("::endgroup::")
     finally:
-        if qemu.poll() is None:
-            qemu.kill()
-            qemu.wait()
+        instance.kill()
         subprocess.run(["rm", "-rf", str(work)])
 
     summary = (f"### Boot test: {image} ({img.name})\n\n| Firmware | Power-on to checks | Kernel |\n"

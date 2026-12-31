@@ -37,6 +37,8 @@ ExecStart=-/usr/bin/echo "== containerd"
 ExecStart=-/usr/bin/ctr version
 ExecStart=-/usr/bin/echo "== network"
 ExecStart=-/usr/bin/networkctl status --no-pager --lines=0 en*
+ExecStart=-/usr/bin/echo "== dns-servers"
+ExecStart=-/usr/bin/resolvectl dns
 ExecStart=-/usr/bin/echo "== dns"
 ExecStart=-/usr/bin/resolvectl query --legend=no deb.debian.org
 ExecStart=-/usr/bin/echo "== machine-id"

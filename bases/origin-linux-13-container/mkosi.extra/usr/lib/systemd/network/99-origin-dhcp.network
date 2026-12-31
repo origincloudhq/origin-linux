@@ -1,0 +1,8 @@
+# DHCP on every Ethernet interface. On an instance with several,
+# origin-network-config replaces this file by one of the same name in
+# /run/systemd/network (so it must not be in /etc, which would win over /run).
+[Match]
+Name=en* eth*
+
+[Network]
+DHCP=yes

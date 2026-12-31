@@ -2,6 +2,8 @@
 # whole image, and everything not listed here is disabled by
 # 99-origin-default.preset.
 enable systemd-networkd.service
+enable origin-network-prepare.service
+enable origin-network-config.service
 enable systemd-resolved.service
 enable systemd-timesyncd.service
 enable containerd.service

@@ -195,6 +195,7 @@ To add a base `origin-linux-13-example`, create
 |---|---|
 | `mkosi.conf` | The base's settings: `Format=`, `Bootable=`, `[Content]` `Packages=`, ... Not the shared ones. |
 | `mkosi.extra/`, `mkosi.repart/`, `mkosi.postinst.d/`, `mkosi.finalize.d/` | Its files, partitions and scripts, as mkosi reads them. Its finalize scripts run before the shared ones. |
+| `mkosi.build.d/` | Optional. Scripts that compile something into the image, with the packages of `BuildPackages=`, which don't become part of it (`origin-linux-13-container` does). |
 | `mkosi.sandbox/` | Optional. APT sources and version pins used while building, when the base installs packages from outside Debian (`origin-linux-13-container` does). Not part of the image. |
 | `sbom-origins` | Optional. The packages that don't come from Debian, with their supplier, for the SBOM. They are in `Packages=` too. |
 | `finalize-disk.sh` | Optional. Run by `scripts/build.sh` on the disk mkosi wrote (`origin-linux-13-minimal` installs GRUB there). |
@@ -236,7 +237,7 @@ to (in `env`, `files` and `registryCredentials`) and the bucket objects in
 |---|---|
 | `linux-image-cloud-amd64` | Debian's kernel for virtual machines. |
 | `systemd`, `systemd-sysv`, `udev`, `dbus` | The init system and device management. |
-| `systemd-resolved`, `systemd-timesyncd` | DNS and time. The network is systemd-networkd's (part of `systemd`), by DHCP on every Ethernet interface. |
+| `systemd-resolved`, `systemd-timesyncd` | DNS and time. The network is systemd-networkd's (part of `systemd`), by DHCP, or as the metadata service describes it on an instance with [several interfaces](#several-network-interfaces). |
 | `systemd-boot-efi`, `systemd-repart` | The UEFI stub of the UKI and systemd-boot; `systemd-repart` creates the state partition at the first boot. `bootctl` and `ukify` (`systemd-boot`, `systemd-ukify`) run from mkosi's tools tree at build time and are not in the image. |
 | `containerd`, `runc` | The container runtime. |
 | `origin-container-supervisor` | Runs the instance's container (above). The one package that isn't Debian's: from `packages.origincloud.eu`, at a pinned version (below). |
@@ -247,6 +248,53 @@ to (in `env`, `files` and `registryCredentials`) and the bucket objects in
 
 No recommends, no documentation, no translations or locales, as in every
 image.
+
+One program is not from a package: `/usr/libexec/origin/network-config`
+([below](#several-network-interfaces)), a static binary the build compiles from
+`network-config/` with the snapshot's Go (`mkosi.build.d/`), without anything
+but Go's standard library. The SBOM lists packages, so it isn't in there.
+
+### Several network interfaces
+
+An instance with one interface uses DHCP. With several, DHCP can't tell which
+one answers for what: each lease brings a default route. The metadata service
+describes the network instead (`GET /origin/v1/network`, on the primary
+interface only, with a session token), and `origin-network-config` applies it at
+boot, before the container starts. It writes the configuration to
+`/run/systemd/network`, and systemd-networkd does the rest:
+
+- Interfaces are matched by MAC address. The primary keeps DHCP, and is the only
+  one with a default route in the main table, and with DNS servers.
+- Every further interface gets its addresses and MTU from the document. It uses
+  no DHCP, and accepts nothing from router advertisements.
+- Each entry of `routingTables` becomes a routing table, and a rule for each of
+  its source addresses: an answer leaves through the interface the question
+  came in on.
+- Each entry of `pinnedRoutes` becomes a route in the main table, so the
+  platform's services are reached through the primary only.
+- The instance doesn't forward between its interfaces. A routing rule for each
+  interface (priority 1, right after the local table) drops what comes in and
+  isn't for the instance itself, IPv4 and IPv6. So it makes no difference if
+  something turns on `net.ipv4.ip_forward` or its IPv6 counterpart.
+
+Only the primary reaches the document, and only the document says which one is
+the primary. So `origin-network-prepare.service` lets the first interface use
+DHCP and holds the others down before systemd-networkd starts, and
+`origin-network-config.service` asks through that one. After 20 seconds without
+an answer, or at a `404`, it holds that one down and tries the next.
+
+It is all or nothing. The document is checked as a whole before anything is
+written, and if systemd-networkd can't configure an interface, everything is
+taken back. Then only the primary is configured, by DHCP, the others stay
+down, and the container starts all the same. The unit has failed, and says why
+in the journal and on the serial console. The same happens if there is no
+document after two minutes, or if every interface answers `404`; the first
+interface then counts as the primary.
+
+With one interface the document changes nothing: the image's own configuration
+stays, whatever the metadata service answers. The document is read at boot
+only. On an instance that booted with several interfaces, one that is attached
+later stays down until the next boot.
 
 ### The supervisor's version
 
@@ -367,7 +415,8 @@ reads that port and checks:
   `/run`, `/tmp` and `/etc/machine-id` are tmpfs, the journal is in `/run`;
 - containerd, the supervisor, the guest agent, systemd-networkd, -resolved and
   -timesyncd are active, and containerd answers `ctr version`;
-- DHCP brought the network up, and a DNS lookup works.
+- DHCP brought the network up, only the primary has DNS servers, and a DNS
+  lookup works.
 
 `systemd-repart` is quick on the test's disk, so the test holds it for 120 s
 at each boot, with a drop-in passed the same way: longer than the 90 s systemd
@@ -376,7 +425,7 @@ state partition at `/var`.
 
 A container runs end to end, at both boots. The test (`boot_services.py`)
 serves a small image, a static busybox in eight layers, from a registry of its
-own, and stubs the metadata service at `169.254.169.254`, on a second network
+own, and stubs the metadata service at `169.254.169.254`, on the primary network
 card: the session token, and the image configuration, which it answers only with
 a token (`401` without one) and which names that image. The test then waits for
 the container's output, from stdout and stderr, on ttyS0, and for the container
@@ -386,6 +435,17 @@ registry's certificate, which is made for each run: it is one more system
 credential, and a drop-in for `containerd.service`, passed the same way, sets
 `SSL_CERT_FILE` to it. The released image trusts Debian's CA certificates and
 nothing else.
+
+The instance has two network cards, and the stub describes them
+(`boot_network.py`). The primary is the second on the bus, so the image has to
+go by the document. The container, which is on the instance's network, reports
+what the kernel has: links, addresses, routes and rules. The test compares them
+with the document, with forwarding turned on by sysctl, and asks the kernel
+which way it would send a packet from each interface's address, and that it
+wouldn't forward one. At the second boot the document has a value that can't be
+applied: the primary must come up alone, with nothing of the document, and the
+log must say why. Then the image boots once more with one card and a stub that
+answers `404`, and has to start as with DHCP alone.
 
 It reads the kernel's output from the serial console (ttyS0), and talks to
 the guest agent from the host: `guest-ping` and `guest-fsfreeze-status` are
