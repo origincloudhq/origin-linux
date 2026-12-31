@@ -47,6 +47,7 @@ man pages or translations.
 | `unattended-upgrades` | Security updates, on by default. |
 | `apt`, `ca-certificates`, `debian-archive-keyring` | Package management over HTTPS. |
 | `sudo` | For the default user. |
+| `login` | `/bin/login`, which `agetty` runs after the username: without it, nobody can log in on the serial console, not even a user who was given a password. |
 | `libnss-myhostname` | The instance resolves its own hostname, as on Debian's `genericcloud` image: `/etc/hosts` has only `localhost`, and cloud-init doesn't manage it. Without it, `sudo` warns that it can't resolve the host. |
 | `qemu-guest-agent` | Lets the platform talk to the instance (freeze file systems for snapshots, shut down cleanly). |
 | `grub-cloud-amd64` | GRUB for BIOS and UEFI (with shim), installed the way Debian's cloud images install it. |
@@ -135,7 +136,7 @@ done, `systemctl is-system-running` = `running`, the root file system grown to
 the disk, a fresh machine-id (different in the two instances), the hostname resolving
 and `sudo` without warnings, a default
 route, a DNS lookup, IPv6 if the network offers it, NTP synchronized, the SSH
-hardening, and the guest agent. It reports the time from power-on to SSH.
+hardening, `/bin/login`, and the guest agent. It reports the time from power-on to SSH.
 
 A base that has no login to run checks in brings its own boot test,
 `bases/<base>/boot-test.py`, which `scripts/boot-test.sh` runs instead
