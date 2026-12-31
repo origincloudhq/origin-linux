@@ -82,6 +82,8 @@ check "SSH: no password authentication" bash -c 'sshd -T | grep -qx "passwordaut
 check "SSH: no root login" bash -c 'sshd -T | grep -qx "permitrootlogin no"'
 check "root password locked" test "$(passwd -S root | awk '{print $2}')" = L
 check "default user debian, with sudo" bash -c 'id -nG debian | grep -qw sudo'
+# agetty on the consoles runs it. Debian's util-linux doesn't bring it.
+check "/bin/login for the serial console" test -x /bin/login
 check "qemu-guest-agent running" systemctl is-active --quiet qemu-guest-agent
 check "security updates on" bash -c 'apt-config dump | grep -qx "APT::Periodic::Unattended-Upgrade \"1\";"'
 
