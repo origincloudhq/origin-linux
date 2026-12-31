@@ -50,6 +50,13 @@ class MetadataTest(unittest.TestCase):
             "schemaVersion": 2, "config": {"image": "registry.example/test:1"}})
         self.assertEqual(self.stub.configs_served, 1)
 
+    def test_the_network_document(self) -> None:
+        token = self.ask("PUT", "/latest/api/token", {TTL: "60"})[1].decode()
+        self.assertEqual(self.ask("GET", "/origin/v1/network", {TOKEN: token})[0], 404)
+        self.stub.network = {"interfaces": []}
+        self.assertEqual(self.ask("GET", "/origin/v1/network", {})[0], 401)
+        self.assertEqual(self.ask("GET", "/origin/v1/network", {TOKEN: token}), (200, b'{"interfaces": []}'))
+
     def test_a_token_needs_a_ttl(self) -> None:
         self.assertEqual(self.ask("PUT", "/latest/api/token", {})[0], 400)
 

@@ -1,0 +1,22 @@
+[Unit]
+Description=Apply the instance's network from the metadata service
+Documentation=https://github.com/origincloudhq/origin-linux#several-network-interfaces
+Wants=systemd-networkd.service dbus.service
+After=origin-network-prepare.service systemd-networkd.service dbus.service
+# Before the container, and before the network counts as online. Nothing
+# requires this unit: if it fails, the container starts with the primary
+# interface alone.
+Before=systemd-networkd-wait-online.service network-online.target origin-container-supervisor.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/origin/network-config apply
+# Longer than the program takes at most (defaultTiming in main.go).
+TimeoutStartSec=300
+# The journal is in RAM and nobody logs in: the console is where to read it.
+StandardOutput=journal+console
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

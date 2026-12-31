@@ -1,0 +1,20 @@
+[Unit]
+Description=Hold all network interfaces but the first
+Documentation=https://github.com/origincloudhq/origin-linux#several-network-interfaces
+DefaultDependencies=no
+# The interfaces are there once udev has handled the devices of the boot.
+Wants=network-pre.target systemd-udev-trigger.service
+After=systemd-udevd.service systemd-udev-trigger.service
+Before=network-pre.target systemd-networkd.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/bin/udevadm settle --timeout=30
+ExecStart=/usr/libexec/origin/network-config prepare
+StandardOutput=journal+console
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

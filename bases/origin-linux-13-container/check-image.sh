@@ -160,6 +160,18 @@ check "systemd-repart runs as packaged, but with --discard=no" bash -c '
     [ "$ours" = "$packaged --discard=no" ]' "$r"
 check "/etc is up to date with /usr (/etc/.updated)" grep -qs '^TIMESTAMP_NSEC=' "$r/etc/.updated"
 
+# --- The network -------------------------------------------------------------
+
+# Files of the same name in /etc would win over those origin-network-config
+# writes to /run/systemd/network.
+check "no network configuration in /etc/systemd/network" \
+    test -z "$(find "$r/etc/systemd/network" -type f -print -quit 2>/dev/null)"
+check "DHCP is the default on Ethernet interfaces" \
+    grep -qsx 'DHCP=yes' "$r/usr/lib/systemd/network/99-origin-dhcp.network"
+check "origin-network-config is there, executable" test -x "$r/usr/libexec/origin/network-config"
+check "origin-network-config is a static binary" \
+    bash -c '! grep -qa /ld-linux "$0"' "$r/usr/libexec/origin/network-config"
+
 # The package from outside Debian, in the version its pin names.
 pin=$(sed -n 's/^Pin: version //p' "$here/../bases/$base/mkosi.sandbox/etc/apt/preferences.d/origincloud.pref")
 installed=$(awk '/^Package: / { p = $2 } /^Version: / && p == "origin-container-supervisor" { print $2 }' \
@@ -168,6 +180,7 @@ check "origin-container-supervisor is the pinned version ($pin)" \
     test -n "$pin" -a "$installed" = "$pin"
 
 for unit in containerd.service origin-container-supervisor.service qemu-guest-agent.service systemd-networkd.service \
+    origin-network-prepare.service origin-network-config.service \
     systemd-resolved.service systemd-timesyncd.service; do
     check "$unit enabled" bash -c 'systemctl --root="$0" is-enabled --quiet "$1"' "$r" "$unit"
 done

@@ -1,0 +1,16 @@
+#!/bin/bash
+# Build origin-network-config (network-config/ next to this directory) with
+# the snapshot's Go. mkosi runs this in an overlay of the image that has
+# BuildPackages= installed, without network; only what is put into $DESTDIR
+# gets into the image. A static binary, the standard library its only
+# dependency, and the same bytes for the same source and snapshot.
+set -euo pipefail
+
+work=$(mktemp -d /var/tmp/network-config.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+export HOME=$work GOCACHE=$work/cache GOPATH=$work/go GOTMPDIR=$work
+export CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-buildvcs=false
+
+cd "${SRCDIR:?}/bases/origin-linux-13-container/network-config"
+go build -trimpath -ldflags='-s -w -buildid=' -o "$work/origin-network-config" .
+install -D -m 0755 "$work/origin-network-config" "${DESTDIR:?}/usr/libexec/origin/network-config"
